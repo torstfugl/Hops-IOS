@@ -54,13 +54,7 @@ struct LibraryView: View {
                         HStack {
                             Text("Recently played")
                             Spacer()
-                            Button("Clear") { confirmClearRecent = true }
-                                .font(.caption)
-                                .confirmationDialog("Clear recently played?", isPresented: $confirmClearRecent, titleVisibility: .visible) {
-                                    Button("Clear recently played", role: .destructive) { player.clearRecent() }
-                                } message: {
-                                    Text("The songs under Recently played are removed from this iPhone.")
-                                }
+                            Button("Clear") { confirmClearRecent = true }.font(.caption)
                         }
                     }
                 }
@@ -68,9 +62,6 @@ struct LibraryView: View {
                 if auth.signedIn {
                     Section {
                         Button("Sign out", role: .destructive) { confirmSignOut = true }
-                            .confirmationDialog("Sign out of YouTube Music?", isPresented: $confirmSignOut, titleVisibility: .visible) {
-                                Button("Sign out", role: .destructive) { auth.signOut() }
-                            }
                     }
                 }
             }
@@ -79,6 +70,16 @@ struct LibraryView: View {
             .background(AmbientTint(tab: .library))
             .navigationTitle("Library")
             .navigationDestination(for: Route.self) { RouteView(route: $0) }
+            // On the list, not on the buttons: their rows are rebuilt as Recently played changes.
+            .confirmationDialog("Clear recently played?", isPresented: $confirmClearRecent, titleVisibility: .visible) {
+                Button("Clear recently played", role: .destructive) { player.clearRecent() }
+            } message: {
+                Text("The songs under Recently played are removed from this iPhone.")
+            }
+        }
+        // One dialog per view: the sign-out one sits on the navigation stack.
+        .confirmationDialog("Sign out of YouTube Music?", isPresented: $confirmSignOut, titleVisibility: .visible) {
+            Button("Sign out", role: .destructive) { auth.signOut() }
         }
     }
 }
