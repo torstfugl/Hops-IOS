@@ -42,7 +42,9 @@ final class PlayerService: ObservableObject {
     private var usingProgressive = false
     private var currentStream: ResolvedStream?
     private var artwork: (id: String, art: MPMediaItemArtwork)?
-    private var fetchingRadio = false
+    /// The radio fetch running for a queue (its `queueGeneration`): a top-up and the end of
+    /// the queue share it rather than fetch twice.
+    private var radioFetch: (generation: Int, task: Task<Void, Never>)?
     private var failuresInARow = 0
     /// Bumped whenever the queue is replaced, so radio songs fetched for an older queue
     /// aren't added to the new one.
@@ -389,11 +391,13 @@ final class PlayerService: ObservableObject {
         } else if repeatMode == .all {
             start(index: 0)
         } else if Self.autoplay, let last = current {
-            // End of the queue: keep going with songs like the last one.
+            // End of the queue: keep going with songs like the last one (waiting for the
+            // top-up's fetch if one is already running).
             let generation = queueGeneration
+            let fetch = radioTask(after: last)
             Task { [weak self] in
+                await fetch.value
                 guard let self else { return }
-                await self.appendRadio(after: last, generation: generation)
                 // Something else was chosen meanwhile: that wins.
                 guard self.queueGeneration == generation, self.current?.id == last.id else { return }
                 if self.queue.indices.contains(self.index + 1) { self.start(index: self.index + 1) }
@@ -433,14 +437,22 @@ final class PlayerService: ObservableObject {
 
     private func topUpRadioIfNeeded() {
         guard Self.autoplay, let track = current, queue.count - index <= 2 else { return }
+        _ = radioTask(after: track)
+    }
+
+    /// The radio fetch for this queue: the one already running, else a new one. One still
+    /// running for an older queue is left to finish (its songs are dropped).
+    private func radioTask(after track: Track) -> Task<Void, Never> {
         let generation = queueGeneration
-        Task { await appendRadio(after: track, generation: generation) }
+        if let running = radioFetch, running.generation == generation { return running.task }
+        let task = Task { await self.appendRadio(after: track, generation: generation) }
+        radioFetch = (generation, task)
+        return task
     }
 
     private func appendRadio(after track: Track, generation: Int) async {
-        guard !fetchingRadio, queueGeneration == generation else { return }
-        fetchingRadio = true
-        defer { fetchingRadio = false }
+        defer { if radioFetch?.generation == generation { radioFetch = nil } }
+        guard queueGeneration == generation else { return }
         guard let songs = try? await YTMClient.shared.radio(for: track.id), queueGeneration == generation else { return }
         let known = Set(queue.map(\.id))
         let fresh = songs.filter { !known.contains($0.id) }
