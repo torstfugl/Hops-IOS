@@ -1,0 +1,179 @@
+import SwiftUI
+
+struct SearchView: View {
+    @EnvironmentObject var player: PlayerService
+    @State private var text = ""
+    @State private var submitted = ""
+    @State private var filter: SearchFilter = .all
+    @State private var rows: [SearchRow] = []
+    @State private var suggestions: [String] = []
+    @State private var recents: [String] = SearchView.loadRecents()
+    @State private var loading = false
+    @State private var error: String?
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                field
+                if !submitted.isEmpty && !focused { filterChips }
+                content
+            }
+            .navigationTitle("Search")
+            .navigationDestination(for: Route.self) { RouteView(route: $0) }
+            .safeAreaInset(edge: .bottom) { MiniPlayer() }
+            .task(id: text) { await loadSuggestions() }
+            .onChange(of: focused) { isFocused in
+                if isFocused { Task { await loadSuggestions() } }
+            }
+        }
+    }
+
+    // MARK: Pieces
+
+    private var field: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("Songs, albums, artists", text: $text)
+                .focused($focused)
+                .submitLabel(.search)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .onSubmit { submit(text) }
+            if !text.isEmpty {
+                Button { text = ""; focused = true } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+            }
+            if focused {
+                Button("Cancel") { focused = false; text = submitted }.font(.subheadline)
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .background(Color.secondary.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal, 16).padding(.bottom, 8)
+    }
+
+    private var filterChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(SearchFilter.allCases, id: \.self) { f in
+                    Button {
+                        filter = f
+                        Task { await runSearch() }
+                    } label: {
+                        Text(f.title)
+                            .font(.subheadline)
+                            .padding(.horizontal, 14).padding(.vertical, 7)
+                            .background(filter == f ? Color.accentColor : Color.secondary.opacity(0.18), in: Capsule())
+                            .foregroundStyle(filter == f ? Color.white : Color.primary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16).padding(.bottom, 8)
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        if focused || submitted.isEmpty {
+            suggestionList
+        } else if loading {
+            ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
+            Spacer()
+        } else if let error {
+            ErrorView(message: error) { Task { await runSearch() } }.padding(.top, 40)
+            Spacer()
+        } else if rows.isEmpty {
+            Text("No results for “\(submitted)”").foregroundStyle(.secondary).padding(.top, 60)
+            Spacer()
+        } else {
+            results
+        }
+    }
+
+    private var suggestionList: some View {
+        List {
+            if text.trimmingCharacters(in: .whitespaces).isEmpty {
+                if !recents.isEmpty {
+                    Section {
+                        ForEach(recents, id: \.self) { r in
+                            Button { text = r; submit(r) } label: {
+                                Label(r, systemImage: "clock.arrow.circlepath").foregroundStyle(.primary)
+                            }
+                        }
+                    } header: {
+                        HStack {
+                            Text("Recent")
+                            Spacer()
+                            Button("Clear") { recents = []; Self.saveRecents([]) }.font(.caption)
+                        }
+                    }
+                }
+            } else {
+                ForEach(suggestions, id: \.self) { s in
+                    Button { text = s; submit(s) } label: {
+                        Label(s, systemImage: "magnifyingglass").foregroundStyle(.primary)
+                    }
+                }
+            }
+        }
+        .listStyle(.plain)
+    }
+
+    private var results: some View {
+        let songs: [Track] = rows.compactMap { if case .track(let t) = $0 { return t } else { return nil } }
+        return List {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                switch row {
+                case .track(let t):
+                    Button { player.play(t, in: songs) } label: { TrackRow(track: t, highlighted: player.current?.id == t.id) }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button { player.playNext(t) } label: { Label("Play next", systemImage: "text.insert") }
+                            Button { player.addToQueue(t) } label: { Label("Add to queue", systemImage: "text.append") }
+                        }
+                case .card(let c):
+                    if case .route(let r) = c.kind {
+                        NavigationLink(value: r) { CardRow(card: c) }
+                    }
+                }
+            }
+        }
+        .listStyle(.plain)
+    }
+
+    // MARK: Actions
+
+    private func submit(_ q: String) {
+        let q = q.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        text = q
+        submitted = q
+        focused = false
+        recents.removeAll { $0.caseInsensitiveCompare(q) == .orderedSame }
+        recents.insert(q, at: 0)
+        if recents.count > 12 { recents.removeLast() }
+        Self.saveRecents(recents)
+        Task { await runSearch() }
+    }
+
+    private func runSearch() async {
+        guard !submitted.isEmpty else { return }
+        loading = true
+        error = nil
+        defer { loading = false }
+        do { rows = try await YTMClient.shared.search(submitted, filter: filter) }
+        catch { rows = []; self.error = error.localizedDescription }
+    }
+
+    private func loadSuggestions() async {
+        let q = text.trimmingCharacters(in: .whitespaces)
+        guard focused, !q.isEmpty else { suggestions = []; return }
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        guard !Task.isCancelled else { return }
+        if let s = try? await YTMClient.shared.suggestions(q) { suggestions = s }
+    }
+
+    private static let recentsKey = "recentSearches"
+    private static func loadRecents() -> [String] { UserDefaults.standard.stringArray(forKey: recentsKey) ?? [] }
+    private static func saveRecents(_ r: [String]) { UserDefaults.standard.set(r, forKey: recentsKey) }
+}

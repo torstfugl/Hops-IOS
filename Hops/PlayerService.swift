@@ -15,6 +15,8 @@ final class PlayerService: ObservableObject {
     @Published private(set) var position: Double = 0
     @Published private(set) var duration: Double = 0
     @Published var errorMessage: String?
+    @Published var showNowPlaying = false
+    @Published private(set) var recent: [Track] = PlayerService.loadRecent()
     @Published var shuffle = false
     @Published var repeatMode: RepeatMode = .off
 
@@ -44,6 +46,14 @@ final class PlayerService: ObservableObject {
     func play(_ track: Track, in tracks: [Track]) {
         queue = tracks
         start(index: tracks.firstIndex(of: track) ?? 0)
+    }
+
+    /// Play an album or playlist from its start, or shuffled.
+    func playCollection(_ tracks: [Track], shuffled: Bool) {
+        guard !tracks.isEmpty else { return }
+        shuffle = shuffled
+        let first = shuffled ? tracks.randomElement()! : tracks[0]
+        play(first, in: tracks)
     }
 
     func playNext(_ track: Track) {
@@ -104,6 +114,7 @@ final class PlayerService: ObservableObject {
         player.replaceCurrentItem(with: nil)
         updateNowPlayingInfo()
         let track = queue[i]
+        remember(track)
         loadTask = Task { [weak self] in
             do {
                 let stream = try await YTMClient.shared.resolve(track.id)
@@ -229,6 +240,27 @@ final class PlayerService: ObservableObject {
                 else { self.pause(); self.seek(to: 0) }
             }
         }
+    }
+
+    // MARK: Recently played
+
+    private static let recentKey = "recentlyPlayed"
+
+    private static func loadRecent() -> [Track] {
+        guard let data = UserDefaults.standard.data(forKey: recentKey) else { return [] }
+        return (try? JSONDecoder().decode([Track].self, from: data)) ?? []
+    }
+
+    private func remember(_ track: Track) {
+        recent.removeAll { $0.id == track.id }
+        recent.insert(track, at: 0)
+        if recent.count > 50 { recent.removeLast(recent.count - 50) }
+        if let data = try? JSONEncoder().encode(recent) { UserDefaults.standard.set(data, forKey: Self.recentKey) }
+    }
+
+    func clearRecent() {
+        recent = []
+        UserDefaults.standard.removeObject(forKey: Self.recentKey)
     }
 
     // MARK: Radio (autoplay)

@@ -56,7 +56,7 @@ actor YTMClient {
         bootstrappedAt = Date()
     }
 
-    private func webCall(_ endpoint: String, _ body: [String: Any], retry: Bool = true) async throws -> JSON {
+    func webCall(_ endpoint: String, _ body: [String: Any], retry: Bool = true) async throws -> JSON {
         try await bootstrap()
         var payload = body
         payload["context"] = [
@@ -202,7 +202,7 @@ actor YTMClient {
 
     // MARK: Parsing
 
-    private static func splitOnBullet(_ runs: [String]) -> [String] {
+    static func splitOnBullet(_ runs: [String]) -> [String] {
         var parts = [String](), cur = ""
         for r in runs {
             if r.trimmingCharacters(in: .whitespaces) == "•" { parts.append(cur); cur = "" } else { cur += r }
@@ -212,7 +212,7 @@ actor YTMClient {
     }
 
     /// Biggest thumbnail, asked for at 544 px where the URL allows resizing.
-    private static func thumbnail(_ thumbs: JSON) -> URL? {
+    static func thumbnail(_ thumbs: JSON) -> URL? {
         guard var s = thumbs.array.last?["url"].string else { return nil }
         if let r = s.range(of: "=w[0-9]+-h[0-9]+", options: .regularExpression) {
             s.replaceSubrange(r, with: "=w544-h544")
@@ -220,7 +220,7 @@ actor YTMClient {
         return URL(string: s)
     }
 
-    private static func listItem(_ r: JSON) -> Track? {
+    static func listItem(_ r: JSON) -> Track? {
         let cols = r["flexColumns"].array
         guard let first = cols.first else { return nil }
         let title = first["musicResponsiveListItemFlexColumnRenderer"]["text"].text

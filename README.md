@@ -4,11 +4,16 @@ A personal-use iPhone/iPad port of Hops: search YouTube Music and play songs, wi
 **background playback**, lock-screen / Control Center controls, headphone buttons,
 interruption handling (calls, Siri) and autoplay of related songs.
 
+Three tabs: **Home** (YouTube Music's home feed with mood chips), **Search** (recent
+searches, live suggestions, All / Songs / Albums / Artists / Playlists), and **Library**
+(recently played; sign-in, liked songs, playlists and downloads are next). Albums,
+playlists and artists open as pages with a back button, Play and Shuffle.
+
 It is a native SwiftUI app. It talks to YouTube Music the same way the desktop app does
 (search and radio through the web client, the visionOS player client for plain AAC stream URLs, so no yt-dlp, Node or signature solving is needed).
 
-Not in this first version (all of it exists in the desktop app): sign-in, library,
-lyrics, downloads, equalizer, crossfade/gapless, scrobbling, jam, Opus streams.
+Planned next: sign-in with your library and liked songs, lyrics, downloads, crossfade.
+Not planned: jam, scrobbling, equalizer.
 
 ## Building without a Mac
 

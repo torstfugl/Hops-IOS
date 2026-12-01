@@ -35,3 +35,96 @@ enum PlaybackError: LocalizedError {
         }
     }
 }
+
+// MARK: Browsing
+
+/// A page that opens (songs play instead).
+enum Route: Hashable {
+    case album(String)
+    case playlist(String)
+    case artist(String)
+}
+
+/// A square (or round, for artists) card in a shelf.
+struct Card: Hashable {
+    enum Kind: Hashable {
+        case song(Track)
+        case route(Route)
+    }
+    var title: String
+    var subtitle: String
+    var thumbnail: URL?
+    var kind: Kind
+    var round = false
+}
+
+/// A titled row on Home or an artist page: cards, or songs shown in columns.
+struct Shelf: Identifiable {
+    let id = UUID()
+    var title: String
+    var strapline: String?
+    var cards: [Card] = []
+    var songs: [Track] = []
+    var rows = 4
+}
+
+struct Chip: Hashable {
+    var title: String
+    var params: String?
+    var selected: Bool
+}
+
+struct HomePage {
+    var chips: [Chip]
+    var shelves: [Shelf]
+    var continuation: String?
+}
+
+/// An album or a playlist, with its songs.
+struct MusicCollection {
+    var id: String
+    var isAlbum: Bool
+    var title: String
+    var subtitle: String
+    var description: String?
+    var thumbnail: URL?
+    var tracks: [Track]
+}
+
+struct ArtistPage {
+    var name: String
+    var banner: URL?
+    var description: String?
+    var top: [Track]
+    var shelves: [Shelf]
+}
+
+enum SearchRow {
+    case track(Track)
+    case card(Card)
+}
+
+enum SearchFilter: CaseIterable, Hashable {
+    case all, songs, albums, artists, playlists
+
+    var title: String {
+        switch self {
+        case .all: return "All"
+        case .songs: return "Songs"
+        case .albums: return "Albums"
+        case .artists: return "Artists"
+        case .playlists: return "Playlists"
+        }
+    }
+
+    /// The `params` music.youtube.com's filter chips send.
+    var params: String? {
+        switch self {
+        case .all: return nil
+        case .songs: return "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D"
+        case .albums: return "EgWKAQIYAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D"
+        case .artists: return "EgWKAQIgAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D"
+        case .playlists: return "EgeKAQQoADgBahIQAxAEEAkQDhAKEAUQERAQEBU%3D"
+        }
+    }
+}

@@ -25,6 +25,7 @@ struct JSON {
         if let s = value as? String { return Double(s) }
         return nil
     }
+    var bool: Bool? { value as? Bool }
     var exists: Bool { value != nil && !(value is NSNull) }
 
     /// The joined `runs` of a text object.
