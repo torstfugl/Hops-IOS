@@ -5,6 +5,15 @@ name: iOS build
 # Manual only (Actions > iOS build > Run workflow), so it doesn't build on every push.
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS runner (try macos-15-intel when the Apple-silicon pool has no capacity)"
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-15-intel
+          - macos-14
 
 # A newer run replaces one still going, so builds never pile up.
 concurrency:
@@ -13,7 +22,8 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Install XcodeGen
