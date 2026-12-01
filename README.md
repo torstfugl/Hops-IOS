@@ -44,3 +44,9 @@ above rewrite it to one tied to your account.
 A port of the logic of [ytm-rs / Hops](https://github.com/grapedjuice/ytm-rs) (GPL-3.0) to
 Swift: its InnerTube request shapes and parsing. This repo is therefore GPL-3.0 too (see
 `LICENSE`). Unofficial; not affiliated with YouTube or Google. For personal use.
+
+## Building on Codemagic instead
+
+If GitHub Actions isn't available, `codemagic.yaml` builds the same unsigned `.ipa` on
+[Codemagic](https://codemagic.io): add this repo there, choose the `ios-unsigned`
+workflow, start a build, then download `Hops.ipa` from the build's artifacts.
