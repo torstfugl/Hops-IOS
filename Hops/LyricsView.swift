@@ -16,17 +16,32 @@ final class LyricsModel: ObservableObject {
     /// The song's length isn't known yet (it is needed to match lyrics): show it loading.
     func waitForDuration() { state = .loading }
 
+    /// No length is coming (the song couldn't be loaded): show none, without remembering it.
+    func giveUp() { state = .none }
+
+    /// Shows what is already known about this song's lyrics; false when nothing is yet.
+    func showKnown(_ id: String) -> Bool {
+        if let hit = cache[id] { state = .found(hit); return true }
+        if missing.contains(id) { state = .none; return true }
+        return false
+    }
+
     func load(_ track: Track, duration: Double) async {
-        if let hit = cache[track.id] { state = .found(hit); return }
-        if missing.contains(track.id) { state = .none; return }
+        if showKnown(track.id) { return }
         state = .loading
-        let lyrics = await LyricsService.fetch(track, duration: track.duration ?? duration)
-        if Task.isCancelled { return }
-        if let lyrics {
-            cache[track.id] = lyrics
-            state = .found(lyrics)
-        } else {
-            missing.insert(track.id)
+        do {
+            let lyrics = try await LyricsService.fetch(track, duration: track.duration ?? duration)
+            if Task.isCancelled { return }
+            if let lyrics {
+                cache[track.id] = lyrics
+                state = .found(lyrics)
+            } else {
+                missing.insert(track.id)
+                state = .none
+            }
+        } catch {
+            // A source couldn't be reached: none for now, asked again when the lyrics reopen.
+            if Task.isCancelled { return }
             state = .none
         }
     }
@@ -54,18 +69,29 @@ struct LyricsView: View {
         }
         .task(id: loadKey) {
             guard let t = player.current else { return }
+            // Already loaded (a replay of the same song): no spinner while its length comes.
+            if await model.showKnown(t.id) { return }
             // A song played from a card has no length until its stream is resolved; asking
             // without one finds nothing on LRCLib and would remember the song as having none.
             let length = t.duration ?? player.duration
-            guard length > 0 else { await model.waitForDuration(); return }
+            guard length > 0 else {
+                if lengthStalled { await model.giveUp() } else { await model.waitForDuration() }
+                return
+            }
             await model.load(t, duration: length)
         }
     }
 
-    /// Changes with the song, and once more when its length becomes known.
+    /// The song's length isn't known and won't be: it failed, or it isn't loading.
+    private var lengthStalled: Bool {
+        player.errorMessage != nil || !player.isLoading
+    }
+
+    /// Changes with the song, once more when its length becomes known, and when it stops
+    /// coming.
     private var loadKey: String {
         let known = (player.current?.duration ?? player.duration) > 0
-        return "\(player.current?.id ?? "")|\(known)"
+        return "\(player.current?.id ?? "")|\(known)|\(!known && lengthStalled)"
     }
 }
 
@@ -124,8 +150,10 @@ private struct SyncedLyricsView: View {
                     withAnimation(.easeInOut(duration: 0.55)) { proxy.scrollTo(new, anchor: UnitPoint(x: 0.5, y: 0.3)) }
                 }
                 // Opened mid-song: start at the line being sung, not at the top.
+                // (On the next turn of the run loop: before layout, iOS 16 often ignores it.)
                 .onAppear {
-                    if let active { proxy.scrollTo(active, anchor: UnitPoint(x: 0.5, y: 0.3)) }
+                    guard let active else { return }
+                    DispatchQueue.main.async { proxy.scrollTo(active, anchor: UnitPoint(x: 0.5, y: 0.3)) }
                 }
             }
         }

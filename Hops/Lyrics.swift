@@ -228,22 +228,43 @@ enum LyricsService {
         return URLSession(configuration: c)
     }()
 
-    /// The best lyrics found for a song, nil when no source has any.
-    static func fetch(_ track: Track, duration: Double) async -> Lyrics? {
+    /// The best lyrics found for a song, nil when no source has any. Throws when none were
+    /// found but a source couldn't be asked (offline, a timeout, a server error), so that the
+    /// song isn't remembered as having none.
+    static func fetch(_ track: Track, duration: Double) async throws -> Lyrics? {
         let secs = Int(duration.rounded())
         async let unison = fetchUnison(track, seconds: secs)
         async let lrclib = fetchLRCLib(track, seconds: secs)
         var found = [Lyrics]()
-        if let u = await unison { found.append(u) }
-        if let l = await lrclib { found.append(contentsOf: l) }
-        if found.isEmpty, let text = try? await YTMClient.shared.youtubeLyrics(track.id) {
-            let lines = LyricsParse.plain(text)
-            found.append(Lyrics(lines: lines, sync: .none, source: "YouTube Music", credit: nil, rank: 5))
+        var failure: Error?
+        do { if let u = try await unison { found.append(u) } } catch { failure = error }
+        do { if let l = try await lrclib { found.append(contentsOf: l) } } catch { failure = error }
+        if found.isEmpty {
+            do {
+                if let text = try await YTMClient.shared.youtubeLyrics(track.id) {
+                    let lines = LyricsParse.plain(text)
+                    found.append(Lyrics(lines: lines, sync: .none, source: "YouTube Music", credit: nil, rank: 5))
+                }
+            } catch {
+                failure = error
+            }
         }
-        return found.min { $0.rank < $1.rank }
+        if let best = found.min(by: { $0.rank < $1.rank }) { return best }
+        if let failure { throw failure }
+        return nil
     }
 
-    private static func fetchUnison(_ t: Track, seconds: Int) async -> Lyrics? {
+    /// A source's answer: nil for "not found" (404), the body for 200, and an error for
+    /// anything else, which is a failure to ask rather than a song without lyrics.
+    private static func body(_ req: URLRequest) async throws -> Data? {
+        let (data, resp) = try await session.data(for: req)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 404 { return nil }
+        guard status == 200 else { throw PlaybackError.network("Lyrics source answered HTTP \(status).") }
+        return data
+    }
+
+    private static func fetchUnison(_ t: Track, seconds: Int) async throws -> Lyrics? {
         var c = URLComponents(string: "https://unison.betterlyrics.org/lyrics")!
         var items = [
             URLQueryItem(name: "v", value: t.id),
@@ -253,8 +274,7 @@ enum LyricsService {
         ]
         if let a = t.album { items.append(URLQueryItem(name: "album", value: a)) }
         c.queryItems = items
-        guard let url = c.url, let (data, resp) = try? await session.data(from: url),
-              (resp as? HTTPURLResponse)?.statusCode == 200,
+        guard let url = c.url, let data = try await body(URLRequest(url: url)),
               let json = JSON(data: data) else { return nil }
         let d = json["data"]
         guard let format = d["format"].string, let text = d["lyrics"].string else { return nil }
@@ -279,7 +299,7 @@ enum LyricsService {
         }
     }
 
-    private static func fetchLRCLib(_ t: Track, seconds: Int) async -> [Lyrics]? {
+    private static func fetchLRCLib(_ t: Track, seconds: Int) async throws -> [Lyrics]? {
         let title = bareTitle(t.title, artist: t.artist)
         let artist = mainArtist(t.artist)
         guard !title.isEmpty, !artist.isEmpty, seconds > 0 else { return nil }
@@ -288,8 +308,7 @@ enum LyricsService {
         guard let url = c.url else { return nil }
         var req = URLRequest(url: url)
         req.setValue("Hops-iOS (personal port of ytm-rs)", forHTTPHeaderField: "User-Agent")
-        guard let (data, resp) = try? await session.data(for: req), (resp as? HTTPURLResponse)?.statusCode == 200,
-              let hits = JSON(data: data)?.array else { return nil }
+        guard let data = try await body(req), let hits = JSON(data: data)?.array else { return nil }
         func off(_ h: JSON) -> Int { Int(abs((h["duration"].double ?? 1e9) - Double(seconds)) * 1000) }
         func text(_ h: JSON, _ k: String) -> String? {
             h[k].string.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
