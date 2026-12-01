@@ -11,14 +11,28 @@ struct JSON {
         self.value = obj
     }
 
-    subscript(_ key: String) -> JSON { JSON((value as? [String: Any])?[key]) }
+    // JSONSerialization hands out NSDictionary and NSArray. They are read as they are: a cast
+    // to `[String: Any]` has to check (and copy) every key of the object, at every step of
+    // every path, which over a large InnerTube response adds up. NSDictionary and NSArray
+    // are immutable here, so reading them from any thread is safe.
+
+    subscript(_ key: String) -> JSON {
+        guard let d = value as? NSDictionary else { return JSON(nil) }
+        return JSON(d.object(forKey: key))
+    }
     subscript(_ index: Int) -> JSON {
-        guard let a = value as? [Any], a.indices.contains(index) else { return JSON(nil) }
-        return JSON(a[index])
+        guard let a = value as? NSArray, index >= 0, index < a.count else { return JSON(nil) }
+        return JSON(a.object(at: index))
     }
 
     var string: String? { value as? String }
-    var array: [JSON] { (value as? [Any])?.map { JSON($0) } ?? [] }
+    var array: [JSON] {
+        guard let a = value as? NSArray else { return [] }
+        var out = [JSON]()
+        out.reserveCapacity(a.count)
+        for element in a { out.append(JSON(element)) }
+        return out
+    }
     var double: Double? {
         if let d = value as? Double { return d }
         if let i = value as? Int { return Double(i) }

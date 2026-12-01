@@ -4,6 +4,7 @@ struct HomeView: View {
     @EnvironmentObject var auth: AuthService
     @EnvironmentObject var theme: Theme
     @Environment(\.toasts) private var toasts
+    @Environment(\.scenePhase) private var scenePhase
 
     private struct Cached {
         var page: HomePage
@@ -21,6 +22,16 @@ struct HomeView: View {
     @State private var error: String?
     /// Bumped by every reload, so that fetches from before it don't write over the new state.
     @State private var generation = 0
+    /// The sign-in epoch the feed was last loaded for; nil until the first load (launch).
+    @State private var loadedEpoch: Int?
+    /// At launch, until the feed saved on disk has been looked for: nothing shows rather than
+    /// placeholders that the saved feed would replace a moment later.
+    @State private var readingDisk = true
+    /// The background fetch of the chips' pages, started a while after the feed shows.
+    @State private var prefetch: Task<Void, Never>?
+    /// Whether the app is in use (kept in state so the prefetch, which runs outside `body`,
+    /// reads the current value).
+    @State private var appActive = true
 
     /// The page for the chosen chip isn't here yet: placeholders stand in for it.
     private var waiting: Bool { inFlight.contains(selected) && cache[selected] == nil }
@@ -31,7 +42,7 @@ struct HomeView: View {
                 LazyVStack(alignment: .leading, spacing: 26) {
                     if !chips.isEmpty { chipRow }
                     if waiting || (shown == nil && error == nil) {
-                        SkeletonShelves()
+                        if !readingDisk { SkeletonShelves() }
                     } else if let shown {
                         ForEach(Array(shown.shelves.enumerated()), id: \.element.id) { i, shelf in
                             ShelfView(shelf: shelf).fadeIn(delay: Double(min(i, 4)) * 0.06)
@@ -53,6 +64,7 @@ struct HomeView: View {
             .navigationTitle("Home")
             .refreshable { await refresh() }
             .task(id: auth.epoch) { await reload() }
+            .onChange(of: scenePhase) { appActive = $0 == .active }
             .navigationDestination(for: Route.self) { RouteView(route: $0) }
         }
     }
@@ -88,19 +100,37 @@ struct HomeView: View {
     }
 
     /// Start over (first open, signing in or out). Fetches still running from before
-    /// belong to an older generation and write nothing when they finish.
+    /// belong to an older generation and write nothing when they finish. At launch the feed
+    /// saved last time shows at once, until the fresh one replaces it.
     private func reload() async {
         generation += 1
+        let gen = generation
+        prefetch?.cancel()
+        prefetch = nil
         cache = [:]
         chips = []
         shown = nil
         error = nil
         selected = ""
         inFlight = []
+        let launch = loadedEpoch == nil
+        // Signed in or out since: the saved feed belongs to the other state (or account).
+        if let last = loadedEpoch, last != auth.epoch { HomeCache.clear() }
+        loadedEpoch = auth.epoch
+        if launch {
+            let saved = await HomeCache.load(signedIn: auth.signedIn)
+            if gen == generation, shown == nil, let saved {
+                cache[""] = Cached(page: saved, at: .distantPast)
+                if !saved.chips.isEmpty { chips = saved.chips }
+                shown = saved
+            }
+        }
+        readingDisk = false
+        if Task.isCancelled || gen != generation { return }
         await auth.whenReady()
         if Task.isCancelled { return }
-        await fetch("", nil, retries: 1)
-        await prefetchChips()
+        let ok = await fetch("", nil, retries: 1)
+        if ok, gen == generation, !Task.isCancelled { schedulePrefetch(gen) }
     }
 
     /// The chip lights up at once; its page comes from the cache when there is one,
@@ -118,10 +148,20 @@ struct HomeView: View {
         if !inFlight.contains(key) { Task { await fetch(key, params(for: key)) } }
     }
 
-    /// Fetch the other chips' pages in the background so tapping them is instant.
-    private func prefetchChips() async {
-        for chip in chips.prefix(12) {
-            if Task.isCancelled { return }
+    /// Fetch the first chips' pages in the background so tapping them is instant: a while
+    /// after the feed shows (its covers load first), one at a time, and only while the app
+    /// is in use. A reload cancels it.
+    private func schedulePrefetch(_ gen: Int) {
+        prefetch?.cancel()
+        prefetch = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            await prefetchChips(gen)
+        }
+    }
+
+    private func prefetchChips(_ gen: Int) async {
+        for chip in chips.prefix(5) {
+            if Task.isCancelled || gen != generation || !appActive { return }
             guard cache[chip.title] == nil, !inFlight.contains(chip.title) else { continue }
             await fetch(chip.title, chip.params)
             try? await Task.sleep(nanoseconds: 250_000_000)
@@ -155,6 +195,7 @@ struct HomeView: View {
                 guard gen == generation else { return true }
                 cache[key] = Cached(page: page, at: Date())
                 if key.isEmpty && !page.chips.isEmpty { chips = page.chips }
+                if key.isEmpty { HomeCache.save(page, signedIn: auth.signedIn) }
                 if selected == key { withAnimation(.easeOut(duration: 0.3)) { shown = page }; error = nil }
                 return true
             } catch {
