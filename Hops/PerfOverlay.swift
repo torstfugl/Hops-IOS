@@ -35,14 +35,23 @@ final class PerfOverlayController: NSObject {
     }
 
     private func start() {
-        guard window == nil else { return }
+        if let w = window {
+            // Still on screen; else its scene went away: build it again on the current one.
+            if let s = w.windowScene, UIApplication.shared.connectedScenes.contains(s) { return }
+            stop()
+        }
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         guard let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first else { return }
         PerfOverlay.enabled = true
 
+        // Just the size of the box (a full-screen window could take over the status bar),
+        // under the status bar of the app's own window.
+        let top = scene.windows.first?.safeAreaInsets.top ?? 47
         let w = UIWindow(windowScene: scene)
+        w.frame = CGRect(x: 8, y: top + 4, width: 340, height: 64)
         w.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.alert.rawValue + 1)
         w.isUserInteractionEnabled = false
+        w.accessibilityElementsHidden = true
         w.backgroundColor = .clear
         let vc = UIViewController()
         vc.view.backgroundColor = .clear
@@ -53,11 +62,13 @@ final class PerfOverlayController: NSObject {
         l.textColor = .white
         l.backgroundColor = UIColor.black.withAlphaComponent(0.6)
         l.text = "…"
+        l.isAccessibilityElement = false
         l.translatesAutoresizingMaskIntoConstraints = false
         vc.view.addSubview(l)
         NSLayoutConstraint.activate([
-            l.leadingAnchor.constraint(equalTo: vc.view.safeAreaLayoutGuide.leadingAnchor, constant: 8),
-            l.topAnchor.constraint(equalTo: vc.view.safeAreaLayoutGuide.topAnchor, constant: 4),
+            l.leadingAnchor.constraint(equalTo: vc.view.leadingAnchor),
+            l.topAnchor.constraint(equalTo: vc.view.topAnchor),
+            l.trailingAnchor.constraint(lessThanOrEqualTo: vc.view.trailingAnchor),
         ])
         w.rootViewController = vc
         w.isHidden = false
