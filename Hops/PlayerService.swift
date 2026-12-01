@@ -89,7 +89,7 @@ final class PlayerService: ObservableObject {
         guard tracks.indices.contains(i) else { return }
         queueGeneration += 1
         failuresInARow = 0
-        radioStart = nil
+        update(\.radioStart, nil)
         shuffle = shuffled
         if shuffled {
             unshuffled = tracks
@@ -118,7 +118,7 @@ final class PlayerService: ObservableObject {
             var rest = queue
             let playing = rest.remove(at: index)
             queue = [playing] + rest.shuffled()
-            index = 0
+            update(\.index, 0)
         } else {
             let original = unshuffled ?? []
             unshuffled = nil
@@ -168,7 +168,7 @@ final class PlayerService: ObservableObject {
         }
         let old = queue
         queue = newOrder.map { old[$0] }
-        index = newOrder.firstIndex(of: cur) ?? 0
+        update(\.index, newOrder.firstIndex(of: cur) ?? 0)
     }
 
     func playNext(_ track: Track) {
@@ -201,7 +201,7 @@ final class PlayerService: ObservableObject {
     func remove(at offsets: IndexSet) {
         let currentID = current?.id
         queue.remove(atOffsets: offsets)
-        if let currentID, let i = queue.firstIndex(where: { $0.id == currentID }) { index = i }
+        if let currentID, let i = queue.firstIndex(where: { $0.id == currentID }) { update(\.index, i) }
     }
 
     /// By what the user asked for, not `isPlaying`: while a song loads nothing plays yet,
@@ -220,6 +220,12 @@ final class PlayerService: ObservableObject {
         setWantsPlayback(true)
         activateSession()
         player.play()
+    }
+
+    /// Sets a published value only when it differs: every assignment, even of the same value,
+    /// redraws every view that watches the player.
+    private func update<T: Equatable>(_ key: ReferenceWritableKeyPath<PlayerService, T>, _ value: T) {
+        if self[keyPath: key] != value { self[keyPath: key] = value }
     }
 
     /// Changes `wantsPlayback` only when it differs, so the views redraw only on a real change.
@@ -276,18 +282,18 @@ final class PlayerService: ObservableObject {
     /// Load and play song `i`; with `play` false, load it ready for Play without playing.
     private func start(index i: Int, play: Bool = true) {
         guard queue.indices.contains(i) else { return }
-        index = i
+        update(\.index, i)
         loadTask?.cancel()
         setWantsPlayback(play)
         if play { resumeAfterInterruption = false }
         // The old item's observers go with it: a late failure of it mustn't act on this song.
         dropItemObservers()
         holdBackground()
-        isLoading = true
-        errorMessage = nil
+        update(\.isLoading, true)
+        update(\.errorMessage, nil)
         position = 0
         clock.position = 0
-        duration = queue[i].duration ?? 0
+        update(\.duration, queue[i].duration ?? 0)
         player.pause()
         player.replaceCurrentItem(with: nil)
         updateNowPlayingInfo()
@@ -299,7 +305,7 @@ final class PlayerService: ObservableObject {
                 try Task.checkCancellation()
                 guard let self, self.current?.id == track.id else { return }
                 self.currentStream = stream
-                self.duration = Self.settle(list: track.duration, stream: stream.duration, item: nil, fallback: self.duration)
+                self.update(\.duration, Self.settle(list: track.duration, stream: stream.duration, item: nil, fallback: self.duration))
                 if let url = stream.progressive {
                     await self.begin(url: url, progressive: true, from: 0)
                 } else if let manifest = stream.hlsManifest {
@@ -350,9 +356,9 @@ final class PlayerService: ObservableObject {
                 guard let self else { return }
                 switch status {
                 case .readyToPlay:
-                    self.isLoading = false
+                    self.update(\.isLoading, false)
                     let d = item.duration.seconds
-                    self.duration = Self.settle(list: self.current?.duration, stream: self.currentStream?.duration, item: d.isFinite ? d : nil, fallback: self.duration)
+                    self.update(\.duration, Self.settle(list: self.current?.duration, stream: self.currentStream?.duration, item: d.isFinite ? d : nil, fallback: self.duration))
                     self.updateNowPlayingInfo()
                     self.watchStall()
                 case .failed:
@@ -391,7 +397,7 @@ final class PlayerService: ObservableObject {
             // Stopped at (or past) this stream's end: the song has ended.
             let end = item.duration.seconds
             if end.isFinite, end > 0, seconds >= end - 1 {
-                isLoading = false
+                update(\.isLoading, false)
                 itemEnded()
                 return
             }
@@ -413,7 +419,7 @@ final class PlayerService: ObservableObject {
             return
         }
         usingProgressive = false
-        isLoading = true
+        update(\.isLoading, true)
         // The old item mustn't report an end or failure while HLS takes over.
         dropItemObservers()
         holdBackground()
@@ -454,9 +460,9 @@ final class PlayerService: ObservableObject {
     }
 
     private func failed(_ error: Error) {
-        isLoading = false
+        update(\.isLoading, false)
         failuresInARow += 1
-        errorMessage = error.localizedDescription
+        update(\.errorMessage, error.localizedDescription)
         // Skip an unplayable song, but not forever, and not when the user has paused. Stopping
         // here also hands back the other app's volume and keeps an interruption's end from
         // restarting this song.
@@ -587,9 +593,12 @@ final class PlayerService: ObservableObject {
     }
 
     private func remember(_ track: Track) {
-        recent.removeAll { $0.id == track.id }
-        recent.insert(track, at: 0)
-        if recent.count > 50 { recent.removeLast(recent.count - 50) }
+        // Built apart and published once.
+        var list = recent
+        list.removeAll { $0.id == track.id }
+        list.insert(track, at: 0)
+        if list.count > 50 { list.removeLast(list.count - 50) }
+        recent = list
         if let data = try? JSONEncoder().encode(recent) { UserDefaults.standard.set(data, forKey: Self.recentKey) }
     }
 
@@ -632,9 +641,9 @@ final class PlayerService: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] status in
                 guard let self else { return }
-                self.isPlaying = status == .playing
+                self.update(\.isPlaying, status == .playing)
                 if status == .playing {
-                    self.isLoading = false
+                    self.update(\.isLoading, false)
                     // A song counts as playable only once it actually plays.
                     self.failuresInARow = 0
                     self.releaseBackground()
