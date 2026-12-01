@@ -31,8 +31,11 @@ enum HomeCache {
     /// the next launch, and the fresh page replaces this one before more is needed.
     static func save(_ page: HomePage, signedIn: Bool) {
         guard let url = file(signedIn: signedIn), !page.shelves.isEmpty else { return }
-        var first = page
-        first.continuation = nil
+        let first: HomePage = {
+            var p = page
+            p.continuation = nil
+            return p
+        }()
         queue.async {
             guard let data = try? JSONEncoder().encode(first) else { return }
             try? data.write(to: url, options: .atomic)

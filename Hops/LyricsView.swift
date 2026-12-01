@@ -13,7 +13,9 @@ final class LyricsModel: ObservableObject {
     /// Shared by every lyrics view, so closing and reopening the lyrics (each opening is a
     /// new view) shows a song's lyrics at once instead of fetching them again.
     private static var cache: [String: Lyrics] = [:]
-    private static var missing: Set<String> = []
+    private static var missing: Set<String> = [] {
+        didSet { if missing.count > 200 { missing.removeAll() } }
+    }
 
     /// The song's length isn't known yet (it is needed to match lyrics): show it loading.
     func waitForDuration() { state = .loading }

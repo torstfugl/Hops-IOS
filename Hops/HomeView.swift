@@ -131,6 +131,9 @@ struct HomeView: View {
         if Task.isCancelled { return }
         let ok = await fetch("", nil, retries: 1)
         if ok, gen == generation, !Task.isCancelled { schedulePrefetch(gen) }
+        if !ok, gen == generation, !Task.isCancelled, shown != nil {
+            toasts?.show("Offline: showing your last Home", icon: "wifi.slash")
+        }
     }
 
     /// The chip lights up at once; its page comes from the cache when there is one,
