@@ -556,10 +556,23 @@ final class PlayerService: ObservableObject {
 
     /// Safety net: a song that reached its end and stopped, with nothing having moved on
     /// (the end notification was missed, or acted on nothing), moves on after a moment.
+    /// AVPlayer can report a file twice as long as it is (337 s for a 168 s song): the audio
+    /// runs out, and no end notification ever comes. YouTube's own length is trusted for where
+    /// the song ends, so move on as it reaches it while the item claims to have much more.
+    private func endIfStreamEnded(at t: Double) {
+        guard wantsPlayback, !itemPending, !isLoading, usingProgressive,
+              let item = player.currentItem, item.status == .readyToPlay, endedItem !== item,
+              let end = currentStream?.duration, end > 10,
+              item.duration.seconds.isFinite, item.duration.seconds > end + 3,
+              t >= end - 0.2 else { return }
+        plog("stream ended at \(Int(t))s but the player says \(Int(item.duration.seconds))s: moving on")
+        itemEnded()
+    }
+
     private func scheduleEndCheck() {
         endCheck?.cancel()
         endCheck = nil
-        guard player.timeControlStatus == .paused, !isLoading, !itemPending,
+        guard player.timeControlStatus != .playing, !isLoading, !itemPending,
               let item = player.currentItem, item.status == .readyToPlay, atEnd(item),
               endedItem !== item else { return }
         // Nothing plays while this waits: keep the app awake in the background meanwhile.
@@ -568,7 +581,7 @@ final class PlayerService: ObservableObject {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             guard !Task.isCancelled, let self, let item,
                   self.player.currentItem === item, !self.isLoading, !self.itemPending,
-                  self.player.timeControlStatus == .paused, item.status == .readyToPlay, self.atEnd(item),
+                  self.player.timeControlStatus != .playing, item.status == .readyToPlay, self.atEnd(item),
                   self.endedItem !== item else {
                 if let self, !self.wantsPlayback { self.releaseBackground() }
                 return
@@ -935,6 +948,7 @@ final class PlayerService: ObservableObject {
                 self.position = time.seconds
                 self.clock.position = time.seconds
                 self.prefetchNextIfNeeded()
+                self.endIfStreamEnded(at: time.seconds)
             }
         }
     }
