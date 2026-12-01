@@ -6,13 +6,14 @@ interruption handling (calls, Siri) and autoplay of related songs.
 
 Three tabs: **Home** (YouTube Music's home feed with mood chips), **Search** (recent
 searches, live suggestions, All / Songs / Albums / Artists / Playlists), and **Library**
-(recently played; sign-in, liked songs, playlists and downloads are next). Albums,
+(sign in with Google for your liked songs, playlists, albums, artists, history and
+personalised Home; recently played works signed out). Albums,
 playlists and artists open as pages with a back button, Play and Shuffle.
 
 It is a native SwiftUI app. It talks to YouTube Music the same way the desktop app does
 (search and radio through the web client, the visionOS player client for plain AAC stream URLs, so no yt-dlp, Node or signature solving is needed).
 
-Planned next: sign-in with your library and liked songs, lyrics, downloads, crossfade.
+Planned next: lyrics, downloads, crossfade.
 Not planned: jam, scrobbling, equalizer.
 
 ## Building without a Mac
@@ -55,3 +56,11 @@ Swift: its InnerTube request shapes and parsing. This repo is therefore GPL-3.0 
 If GitHub Actions isn't available, `codemagic.yaml` builds the same unsigned `.ipa` on
 [Codemagic](https://codemagic.io): add this repo there, choose the `ios-unsigned`
 workflow, start a build, then download `Hops.ipa` from the build's artifacts.
+
+## Signing in
+
+Library > Sign in with Google opens Google's own sign-in page in a web view. Once it lands
+on music.youtube.com, the youtube.com cookies are read, checked, and saved in the iOS
+Keychain; the web view keeps nothing. Requests are signed with `SAPISIDHASH` the way the
+website does, and the cookies Google rotates are saved as they arrive so the session stays
+valid. If Google shows "this browser may not be secure", tell me, since that needs a different route.

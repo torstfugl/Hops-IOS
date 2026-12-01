@@ -2,11 +2,24 @@ import SwiftUI
 
 /// An album or a playlist, with Play and Shuffle.
 struct CollectionView: View {
-    let id: String
     let isAlbum: Bool
+    let loader: () async throws -> MusicCollection
     @EnvironmentObject var player: PlayerService
     @State private var collection: MusicCollection?
     @State private var error: String?
+
+    init(id: String, isAlbum: Bool) {
+        self.isAlbum = isAlbum
+        self.loader = {
+            if isAlbum { return try await YTMClient.shared.album(id) }
+            return try await YTMClient.shared.playlist(id)
+        }
+    }
+
+    init(isAlbum: Bool = false, loader: @escaping () async throws -> MusicCollection) {
+        self.isAlbum = isAlbum
+        self.loader = loader
+    }
 
     var body: some View {
         Group {
@@ -62,11 +75,7 @@ struct CollectionView: View {
     private func load() async {
         error = nil
         do {
-            if isAlbum {
-                collection = try await YTMClient.shared.album(id)
-            } else {
-                collection = try await YTMClient.shared.playlist(id)
-            }
+            collection = try await loader()
         } catch {
             self.error = error.localizedDescription
         }

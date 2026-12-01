@@ -46,24 +46,29 @@ extension YTMClient {
         var c = parsed.0
         var token = parsed.1
         while c.tracks.count < limit, let t = token {
-            let more = try await webCall("browse", ["continuation": t])
-            let appended = more["onResponseReceivedActions"][0]["appendContinuationItemsAction"]["continuationItems"].array
-            var rows = appended
-            var next: String?
-            if appended.isEmpty {
-                let cont = more["continuationContents"]
-                let shelf = cont["musicPlaylistShelfContinuation"].exists ? cont["musicPlaylistShelfContinuation"] : cont["musicShelfContinuation"]
-                rows = shelf["contents"].array
-                next = Self.itemToken(rows) ?? Self.continuation(shelf)
-            } else {
-                next = Self.itemToken(rows)
-            }
-            let songs = rows.compactMap { Self.listItem($0["musicResponsiveListItemRenderer"]) }
+            let (songs, next) = try await continuePage(t)
             if songs.isEmpty { break }
             c.tracks.append(contentsOf: songs)
             token = next
         }
         return c
+    }
+
+    /// The next page of a playlist-like list: its songs and the token for the one after.
+    func continuePage(_ token: String) async throws -> ([Track], String?) {
+        let more = try await webCall("browse", ["continuation": token])
+        let appended = more["onResponseReceivedActions"][0]["appendContinuationItemsAction"]["continuationItems"].array
+        var rows = appended
+        var next: String?
+        if appended.isEmpty {
+            let cont = more["continuationContents"]
+            let shelf = cont["musicPlaylistShelfContinuation"].exists ? cont["musicPlaylistShelfContinuation"] : cont["musicShelfContinuation"]
+            rows = shelf["contents"].array
+            next = Self.itemToken(rows) ?? Self.continuation(shelf)
+        } else {
+            next = Self.itemToken(rows)
+        }
+        return (rows.compactMap { Self.listItem($0["musicResponsiveListItemRenderer"]) }, next)
     }
 
     func artist(_ id: String) async throws -> ArtistPage {
@@ -199,7 +204,7 @@ extension YTMClient {
             switch route {
             case .artist: round = true; fallback = "Artist"
             case .album: fallback = "Album"
-            case .playlist: break
+            case .playlist, .library: break
             }
             let subtitle = parts.isEmpty ? fallback : parts.joined(separator: " • ")
             let thumb = thumbnail(r["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"])

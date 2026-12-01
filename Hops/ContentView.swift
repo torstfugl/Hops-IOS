@@ -4,6 +4,7 @@ import SwiftUI
 /// playlist or artist opens as a page with a back button.
 struct ContentView: View {
     @EnvironmentObject var player: PlayerService
+    @EnvironmentObject var auth: AuthService
 
     var body: some View {
         TabView {
@@ -17,6 +18,9 @@ struct ContentView: View {
         .sheet(isPresented: $player.showNowPlaying) {
             NowPlayingView().environmentObject(player)
         }
+        .sheet(isPresented: $auth.showSignIn) {
+            SignInView().environmentObject(auth)
+        }
     }
 }
 
@@ -29,6 +33,7 @@ struct RouteView: View {
         case .album(let id): CollectionView(id: id, isAlbum: true)
         case .playlist(let id): CollectionView(id: id, isAlbum: false)
         case .artist(let id): ArtistView(id: id)
+        case .library(let kind): LibraryListView(kind: kind)
         }
     }
 }

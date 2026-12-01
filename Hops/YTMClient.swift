@@ -17,6 +17,10 @@ actor YTMClient {
     private var bootstrappedAt: Date?
     private let http: URLSession
 
+    private var session: Session?
+    private var onSessionChanged: (@Sendable (Session) -> Void)?
+    private var onSignedOut: (@Sendable () -> Void)?
+
     init() {
         let c = URLSessionConfiguration.default
         c.httpCookieStorage = nil
@@ -26,6 +30,43 @@ actor YTMClient {
     }
 
     var userAgentForPlayback: String { playerUA }
+
+    var isSignedIn: Bool { session != nil }
+
+    func setSession(_ s: Session?) { session = s }
+
+    func setHandlers(changed: @escaping @Sendable (Session) -> Void, signedOut: @escaping @Sendable () -> Void) {
+        onSessionChanged = changed
+        onSignedOut = signedOut
+    }
+
+    /// Check that `cookie` is a signed-in YouTube session and read its account details.
+    func makeSession(fromCookie cookie: String) async throws -> Session {
+        var req = URLRequest(url: URL(string: "https://www.youtube.com/results?search_query=")!)
+        req.setValue(webUA, forHTTPHeaderField: "User-Agent")
+        req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        let (data, _) = try await http.data(for: req)
+        let html = String(decoding: data, as: UTF8.self)
+        guard html.contains("\"USER_SESSION_ID\":\"") else {
+            throw PlaybackError.network("YouTube didn't recognise a signed-in session. Try again.")
+        }
+        // "<page>||<user>" for a brand channel, "<user>||" for the account's own.
+        var pageId: String?
+        if let d = between(html, "\"datasyncId\":\"", "\""), let r = d.range(of: "||") {
+            let page = String(d[..<r.lowerBound]), user = String(d[r.upperBound...])
+            if !user.isEmpty { pageId = page }
+        }
+        let index = between(html, "\"SESSION_INDEX\":\"", "\"").flatMap { Int($0) } ?? 0
+        let visitor = between(html, "\"VISITOR_DATA\":\"", "\"").flatMap { $0.isEmpty ? nil : $0 }
+        return Session(cookie: cookie, sessionIndex: index, pageId: pageId, visitorData: visitor)
+    }
+
+    /// YouTube answered as signed out.
+    private static func loggedOut(_ v: JSON) -> Bool {
+        v["responseContext"]["serviceTrackingParams"].array.contains { s in
+            s["params"].array.contains { $0["key"].string == "logged_in" && $0["value"].string == "0" }
+        }
+    }
 
     // MARK: Session
 
@@ -58,6 +99,8 @@ actor YTMClient {
 
     func webCall(_ endpoint: String, _ body: [String: Any], retry: Bool = true) async throws -> JSON {
         try await bootstrap()
+        let signed = session
+        let visitorId = signed?.visitorData ?? visitor
         var payload = body
         payload["context"] = [
             "client": [
@@ -65,7 +108,7 @@ actor YTMClient {
                 "clientVersion": version,
                 "platform": "DESKTOP",
                 "originalUrl": origin,
-                "visitorData": visitor,
+                "visitorData": visitorId,
                 "hl": "en",
                 "gl": Locale.current.region?.identifier ?? "US",
                 "timeZone": TimeZone.current.identifier,
@@ -84,20 +127,44 @@ actor YTMClient {
         req.setValue(origin, forHTTPHeaderField: "Referer")
         req.setValue("67", forHTTPHeaderField: "X-YouTube-Client-Name")
         req.setValue(version, forHTTPHeaderField: "X-YouTube-Client-Version")
-        req.setValue(visitor, forHTTPHeaderField: "X-Goog-Visitor-Id")
-        req.setValue(consent, forHTTPHeaderField: "Cookie")
+        req.setValue(visitorId, forHTTPHeaderField: "X-Goog-Visitor-Id")
+        if let s = signed {
+            req.setValue(s.cookie, forHTTPHeaderField: "Cookie")
+            req.setValue(try s.authorization(origin: origin), forHTTPHeaderField: "Authorization")
+            req.setValue(String(s.sessionIndex), forHTTPHeaderField: "X-Goog-AuthUser")
+            if let p = s.pageId { req.setValue(p, forHTTPHeaderField: "X-Goog-PageId") }
+        } else {
+            req.setValue(consent, forHTTPHeaderField: "Cookie")
+        }
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
         let (data, resp) = try await http.data(for: req)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        if signed != nil, let answer = resp as? HTTPURLResponse, let url = answer.url { keepCookies(from: answer, url: url) }
         guard (200..<300).contains(status), let json = JSON(data: data) else {
+            if signed != nil, status == 401 { onSignedOut?() }
             if retry {
                 try await bootstrap(force: true)
                 return try await webCall(endpoint, body, retry: false)
             }
             throw PlaybackError.network("YouTube Music answered HTTP \(status).")
         }
+        if signed != nil, Self.loggedOut(json) { onSignedOut?() }
         return json
+    }
+
+    /// Take the cookies Google replaced while answering, so the session stays valid.
+    private func keepCookies(from response: HTTPURLResponse, url: URL) {
+        guard let s = session else { return }
+        var fields = [String: String]()
+        for (k, v) in response.allHeaderFields {
+            if let k = k as? String, let v = v as? String { fields[k] = v }
+        }
+        let cookies = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url)
+        if let next = s.updated(with: cookies) {
+            session = next
+            onSessionChanged?(next)
+        }
     }
 
     // MARK: Search and radio

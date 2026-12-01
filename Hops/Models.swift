@@ -43,6 +43,32 @@ enum Route: Hashable {
     case album(String)
     case playlist(String)
     case artist(String)
+    case library(LibraryKind)
+}
+
+/// The lists under Library once signed in.
+enum LibraryKind: Hashable {
+    case likedSongs, playlists, albums, artists, history
+
+    var title: String {
+        switch self {
+        case .likedSongs: return "Liked songs"
+        case .playlists: return "Playlists"
+        case .albums: return "Albums"
+        case .artists: return "Artists"
+        case .history: return "History"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .likedSongs: return "heart.fill"
+        case .playlists: return "music.note.list"
+        case .albums: return "square.stack"
+        case .artists: return "music.mic"
+        case .history: return "clock.arrow.circlepath"
+        }
+    }
 }
 
 /// A square (or round, for artists) card in a shelf.
