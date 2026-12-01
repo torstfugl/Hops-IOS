@@ -7,6 +7,15 @@ struct Track: Identifiable, Hashable, Codable {
     var album: String?
     var duration: Double?     // seconds, when the list shows it
     var thumbnail: URL?
+    /// The first linked artist's channel ("UC…"), when the list links one. Optional with a
+    /// default, so songs saved before it existed still decode and every `Track(...)` call
+    /// that leaves it out still compiles.
+    var artistId: String? = nil
+    /// The album's browse id ("MPREb…"), when the list links one.
+    var albumId: String? = nil
+    /// This entry's id within a playlist (`playlistItemData.playlistSetVideoId`): what
+    /// taking it out of that playlist needs. Only set on a playlist's rows.
+    var setVideoId: String? = nil
 
     var subtitle: String { [artist, album].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " • ") }
 }
@@ -32,6 +41,45 @@ enum PlaybackError: LocalizedError {
         case .refused(let why): return why
         case .noStream: return "YouTube gave no audio stream for this song."
         case .network(let why): return why
+        }
+    }
+}
+
+/// Why an account action (rating, playlist edit) didn't happen.
+enum AccountError: LocalizedError {
+    /// Not signed in: the action needs an account.
+    case signInRequired
+    /// YouTube Music answered, but refused the change.
+    case rejected
+    /// A new playlist got no id back.
+    case noPlaylist
+    /// The new playlist's name is empty.
+    case emptyTitle
+    /// The song has no playlist entry id, so it can't be taken out.
+    case notInPlaylist
+
+    var errorDescription: String? {
+        switch self {
+        case .signInRequired: return "Sign in to do that"
+        case .rejected: return "YouTube Music rejected the change."
+        case .noPlaylist: return "YouTube Music did not return the new playlist."
+        case .emptyTitle: return "Give the playlist a name."
+        case .notInPlaylist: return "This song can't be removed from here."
+        }
+    }
+}
+
+/// The account's rating of a song.
+enum SongRating: String, Codable, Hashable {
+    case like, dislike, indifferent
+
+    /// InnerTube's `likeStatus` ("LIKE", "DISLIKE", "INDIFFERENT").
+    init?(status: String?) {
+        switch status ?? "" {
+        case "LIKE": self = .like
+        case "DISLIKE": self = .dislike
+        case "INDIFFERENT": self = .indifferent
+        default: return nil
         }
     }
 }

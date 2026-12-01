@@ -59,6 +59,13 @@ actor YTMClient {
 
     var isSignedIn: Bool { session != nil }
 
+    /// Which account and channel requests act as (nil when signed out): an action that
+    /// waits between requests checks it hasn't changed before it goes on.
+    var accountKey: String? {
+        guard let s = session else { return nil }
+        return "\(s.sessionIndex)|\(s.pageId ?? "")|\(s.get("SAPISID") ?? "")"
+    }
+
     func setSession(_ s: Session?) { session = s }
 
     func setHandlers(changed: @escaping @Sendable (Session) -> Void, signedOut: @escaping @Sendable () -> Void) {
@@ -123,9 +130,12 @@ actor YTMClient {
         bootstrappedAt = Date()
     }
 
-    func webCall(_ endpoint: String, _ body: [String: Any], retry: Bool = true) async throws -> JSON {
+    /// `signedIn`: the call only makes sense as the account (ratings, playlist edits), so
+    /// it fails with `AccountError.signInRequired` rather than go out signed out.
+    func webCall(_ endpoint: String, _ body: [String: Any], retry: Bool = true, signedIn: Bool = false) async throws -> JSON {
         try await bootstrap()
         let signed = session
+        if signedIn && signed == nil { throw AccountError.signInRequired }
         let visitorId = signed?.visitorData ?? visitor
         var payload = body
         payload["context"] = [
@@ -171,7 +181,7 @@ actor YTMClient {
             if signed != nil, status == 401 { onSignedOut?() }
             if retry {
                 try await bootstrap(force: true)
-                return try await webCall(endpoint, body, retry: false)
+                return try await webCall(endpoint, body, retry: false, signedIn: signedIn)
             }
             throw PlaybackError.network("YouTube Music answered HTTP \(status).")
         }
@@ -217,13 +227,16 @@ actor YTMClient {
             guard let id = r["videoId"].string else { return nil }
             let byline = r["longBylineText"].runs
             let parts = Self.splitOnBullet(byline)
+            let bylineRuns = r["longBylineText"]["runs"].array
             return Track(
                 id: id,
                 title: r["title"].text,
                 artist: parts.first ?? "",
                 album: parts.count > 1 && !looksLikeDuration(parts[1]) ? parts[1] : nil,
                 duration: parseDuration(r["lengthText"].text),
-                thumbnail: Self.thumbnail(r["thumbnail"]["thumbnails"])
+                thumbnail: Self.thumbnail(r["thumbnail"]["thumbnails"]),
+                artistId: Self.linkedArtistId(bylineRuns),
+                albumId: Self.linkedAlbumId(bylineRuns)
             )
         }
     }
@@ -319,6 +332,23 @@ actor YTMClient {
         s.range(of: #"^[\d.,]+[KMB]?\s+(plays?|views?)$"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
+    /// The channel of the first run linking to an artist's page (an artist, a user
+    /// channel, or the artist's songs in your library, read as their own page).
+    static func linkedArtistId(_ runs: [JSON]) -> String? {
+        for run in runs {
+            if case .artist(let id)? = route(run["navigationEndpoint"]) { return id }
+        }
+        return nil
+    }
+
+    /// The browse id ("MPREb…") of the first run linking to an album's page.
+    static func linkedAlbumId(_ runs: [JSON]) -> String? {
+        for run in runs where pageType(run["navigationEndpoint"]) == "MUSIC_PAGE_TYPE_ALBUM" {
+            if let id = run["navigationEndpoint"]["browseEndpoint"]["browseId"].string { return id }
+        }
+        return nil
+    }
+
     static func listItem(_ r: JSON) -> Track? {
         let cols = r["flexColumns"].array
         guard let first = cols.first else { return nil }
@@ -354,6 +384,12 @@ actor YTMClient {
             }
         }
         if album == nil, parts.count > 1, !isCount(parts[1]) { album = parts[1] }
+        // The linked artist and album pages, from any column after the title (as the
+        // desktop's `list_item` reads its `Link`s): the first artist, the album.
+        var laterRuns = [JSON]()
+        for column in cols.dropFirst() {
+            laterRuns.append(contentsOf: column["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"].array)
+        }
         return Track(
             id: id,
             title: title,
@@ -361,7 +397,10 @@ actor YTMClient {
             artist: parts.first.flatMap { isCount($0) ? nil : $0 } ?? "",
             album: album,
             duration: duration,
-            thumbnail: thumbnail(r["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"])
+            thumbnail: thumbnail(r["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"]),
+            artistId: linkedArtistId(laterRuns),
+            albumId: linkedAlbumId(laterRuns),
+            setVideoId: r["playlistItemData"]["playlistSetVideoId"].string
         )
     }
 }

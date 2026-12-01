@@ -42,6 +42,24 @@ struct JSON {
     var bool: Bool? { value as? Bool }
     var exists: Bool { value != nil && !(value is NSNull) }
 
+    /// Whether any string anywhere inside (object values, array elements, nested at any
+    /// depth) contains `needle`: the desktop's `value.to_string().contains(...)`.
+    func containsString(_ needle: String) -> Bool {
+        if let s = value as? String { return s.contains(needle) }
+        if let d = value as? NSDictionary {
+            for element in d.allValues {
+                if JSON(element).containsString(needle) { return true }
+            }
+            return false
+        }
+        if let a = value as? NSArray {
+            for element in a {
+                if JSON(element).containsString(needle) { return true }
+            }
+        }
+        return false
+    }
+
     /// The joined `runs` of a text object.
     var text: String { self["runs"].array.compactMap { $0["text"].string }.joined() }
     var runs: [String] { self["runs"].array.compactMap { $0["text"].string } }

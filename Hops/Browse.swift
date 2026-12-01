@@ -73,7 +73,12 @@ extension YTMClient {
 
     func artist(_ id: String) async throws -> ArtistPage {
         let v = try await webCall("browse", ["browseId": id])
-        guard let page = Self.artistPage(v) else { throw PlaybackError.network("YouTube Music returned an empty artist page.") }
+        guard var page = Self.artistPage(v) else { throw PlaybackError.network("YouTube Music returned an empty artist page.") }
+        // The top songs are this artist's, when their rows don't link one.
+        let own = id.hasPrefix("MPLA") ? String(id.dropFirst(4)) : id
+        for i in page.top.indices where page.top[i].artistId == nil {
+            page.top[i].artistId = own
+        }
         return page
     }
 
@@ -179,7 +184,11 @@ extension YTMClient {
                 if let f = parts.first, f == "Song" || f == "Video" { parts.removeFirst() }
                 artist = parts.first ?? ""
             }
-            let track = Track(id: vid, title: title, artist: artist, album: nil, duration: nil, thumbnail: thumb)
+            let subtitleRuns = r["subtitle"]["runs"].array
+            let track = Track(
+                id: vid, title: title, artist: artist, album: nil, duration: nil, thumbnail: thumb,
+                artistId: linkedArtistId(subtitleRuns), albumId: linkedAlbumId(subtitleRuns)
+            )
             return Card(title: title, subtitle: subtitle, thumbnail: thumb, kind: .song(track))
         }
         if let pl = nav["watchPlaylistEndpoint"]["playlistId"].string {
@@ -227,7 +236,13 @@ extension YTMClient {
         if let vid = nav["watchEndpoint"]["videoId"].string {
             var duration: Double?
             if let last = parts.last, looksLikeDuration(last) { duration = parseDuration(last); parts.removeLast() }
-            return .track(Track(id: vid, title: title, artist: parts.first ?? "", album: parts.count > 1 ? parts[1] : nil, duration: duration, thumbnail: thumb))
+            let subtitleRuns = c["subtitle"]["runs"].array
+            let track = Track(
+                id: vid, title: title, artist: parts.first ?? "", album: parts.count > 1 ? parts[1] : nil,
+                duration: duration, thumbnail: thumb,
+                artistId: linkedArtistId(subtitleRuns), albumId: linkedAlbumId(subtitleRuns)
+            )
+            return .track(track)
         }
         guard let route = route(nav) else { return nil }
         var round = false
@@ -253,6 +268,12 @@ extension YTMClient {
             return r["text"].string
         }
         let names = linked.isEmpty ? h["straplineTextOne"].text : linked.joined(separator: ", ")
+        // The album's artist page: the first linked strapline run.
+        let straplineRuns = h["straplineTextOne"]["runs"].array
+        var ownerId = linkedArtistId(straplineRuns)
+        if ownerId == nil {
+            ownerId = straplineRuns.compactMap { $0["navigationEndpoint"]["browseEndpoint"]["browseId"].string }.first
+        }
 
         var subtitle: String
         if isAlbum {
@@ -286,6 +307,8 @@ extension YTMClient {
                 if tracks[i].thumbnail == nil { tracks[i].thumbnail = thumb }
                 if tracks[i].artist.isEmpty { tracks[i].artist = names }
                 if tracks[i].album == nil { tracks[i].album = title }
+                if tracks[i].albumId == nil { tracks[i].albumId = id }
+                if tracks[i].artistId == nil { tracks[i].artistId = ownerId }
             }
         }
         let c = MusicCollection(
