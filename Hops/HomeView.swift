@@ -70,10 +70,15 @@ struct HomeView: View {
                             .foregroundStyle(on ? theme.onAccent : Color.primary)
                     }
                     .buttonStyle(PressableStyle(scale: 0.94))
+                    .accessibilityAddTraits(chipTraits(on))
                 }
             }
             .padding(.horizontal, 16)
         }
+    }
+
+    private func chipTraits(_ on: Bool) -> AccessibilityTraits {
+        on ? [.isButton, .isSelected] : .isButton
     }
 
     // MARK: Loading

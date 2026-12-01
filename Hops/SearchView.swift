@@ -80,6 +80,7 @@ struct SearchView: View {
                             .foregroundStyle(filter == f ? theme.onAccent : Color.primary)
                     }
                     .buttonStyle(PressableStyle(scale: 0.94))
+                    .accessibilityAddTraits(filterTraits(f))
                 }
             }
             .padding(.horizontal, 16).padding(.bottom, 8)
@@ -112,6 +113,10 @@ struct SearchView: View {
     }
 
     private var resultsOpacity: Double { loading ? 0.45 : 1 }
+
+    private func filterTraits(_ f: SearchFilter) -> AccessibilityTraits {
+        filter == f ? [.isButton, .isSelected] : .isButton
+    }
 
     @ViewBuilder private var resultsSpinner: some View {
         if loading { ProgressView().padding(.top, 24) }

@@ -61,7 +61,13 @@ struct ContentView: View {
     @EnvironmentObject var auth: AuthService
     @EnvironmentObject var theme: Theme
     @EnvironmentObject var ui: UIState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var tab: AppTab = .home
+
+    /// The bars slide away while searching; with Reduce Motion they only fade.
+    private var barsTransition: AnyTransition {
+        reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity)
+    }
 
     var body: some View {
         ZStack {
@@ -86,7 +92,7 @@ struct ContentView: View {
                         Color.clear.preference(key: BottomBarHeightKey.self, value: g.size.height)
                     }
                 )
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .transition(barsTransition)
             }
         }
         .onPreferenceChange(BottomBarHeightKey.self) { height in
@@ -117,21 +123,29 @@ struct ContentView: View {
 struct TabBar: View {
     @Binding var selection: AppTab
 
+    private func traits(_ t: AppTab) -> AccessibilityTraits {
+        selection == t ? [.isButton, .isSelected] : .isButton
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             ForEach(AppTab.allCases, id: \.self) { t in
                 Button { selection = t } label: {
                     VStack(spacing: 3) {
                         Image(systemName: t.icon).font(.system(size: 20))
-                        Text(t.title).font(.caption2)
+                        Text(t.title).font(.caption2).lineLimit(1).minimumScaleFactor(0.7)
                     }
                     .frame(maxWidth: .infinity)
                     .foregroundColor(selection == t ? .accentColor : .secondary)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(PressableStyle(scale: 0.92))
+                .accessibilityLabel(t.title)
+                .accessibilityAddTraits(traits(t))
             }
         }
+        // The largest text sizes would push the bar over the content: it stops growing here.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .padding(.top, 8).padding(.bottom, 4)
         .background(.bar, ignoresSafeAreaEdges: .bottom)
     }
@@ -326,7 +340,7 @@ struct MiniPlayer: View {
 
     var body: some View {
         if let track = player.current {
-            pill(track).transition(.move(edge: .bottom).combined(with: .opacity))
+            pill(track).transition(pillTransition)
         }
     }
 
@@ -358,10 +372,16 @@ struct MiniPlayer: View {
         // move the pill, `.highPriorityGesture` is the fallback (taps on them must still work).
         .gesture(swipe)
         .accessibilityAction(named: "Open Now Playing") { open() }
+        // Titles keep one line; past this size the pill would crowd out its buttons.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .padding(.horizontal, 12).padding(.bottom, 8)
     }
 
     private var shownX: CGFloat { drag.x + slideX }
+
+    private var pillTransition: AnyTransition {
+        reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity)
+    }
 
     private func cover(_ track: Track) -> some View {
         ZStack {
@@ -377,6 +397,7 @@ struct MiniPlayer: View {
             }
             ProgressRing(clock: player.clock, duration: player.duration).frame(width: 46, height: 46)
         }
+        .accessibilityHidden(true)
         .animation(.easeInOut(duration: 0.2), value: player.isLoading)
     }
 
@@ -551,12 +572,16 @@ func formatTime(_ seconds: Double) -> String {
 /// into view, arrives softly instead of popping.
 struct FadeIn: ViewModifier {
     var delay: Double = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var shown = false
+
+    /// With Reduce Motion it only fades, without the slide.
+    private var rise: CGFloat { shown || reduceMotion ? 0 : 10 }
 
     func body(content: Content) -> some View {
         content
             .opacity(shown ? 1 : 0)
-            .offset(y: shown ? 0 : 10)
+            .offset(y: rise)
             .onAppear { withAnimation(.easeOut(duration: 0.45).delay(delay)) { shown = true } }
     }
 }

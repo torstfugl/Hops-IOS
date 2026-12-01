@@ -68,11 +68,16 @@ struct NowPlayingView: View {
         }
         .foregroundColor(.white)
         .preferredColorScheme(.dark)
-        .animation(.spring(response: 0.5, dampingFraction: 0.86), value: pane)
+        .animation(paneAnimation, value: pane)
         .simultaneousGesture(TapGesture().onEnded { poke() })
         .onAppear { poke() }
         .onChange(of: pane) { _ in poke() }
         .onChange(of: player.isPlaying) { _ in poke() }
+    }
+
+    /// The cover and title morph between the layouts; with Reduce Motion the panes just switch.
+    private var paneAnimation: Animation? {
+        reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.86)
     }
 
     /// Controls show on any touch and, on the lyrics, fade away after a few seconds.
@@ -188,14 +193,20 @@ struct NowPlayingView: View {
             Button { player.toggleShuffle() } label: {
                 Image(systemName: "shuffle").foregroundColor(player.shuffle ? .accentColor : .white.opacity(0.6))
             }
+            .accessibilityLabel("Shuffle")
+            .accessibilityValue(player.shuffle ? "On" : "Off")
             Button { player.previous() } label: { Image(systemName: "backward.fill").font(.title) }
+                .accessibilityLabel("Previous")
             Button { player.togglePlay() } label: { playGlyph }
                 .accessibilityLabel(player.wantsPlayback ? "Pause" : "Play")
             Button { player.next() } label: { Image(systemName: "forward.fill").font(.title) }
+                .accessibilityLabel("Next")
             Button { player.cycleRepeat() } label: {
                 Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
                     .foregroundColor(player.repeatMode == .off ? .white.opacity(0.6) : .accentColor)
             }
+            .accessibilityLabel("Repeat")
+            .accessibilityValue(repeatValue)
         }
         .buttonStyle(PressableStyle(scale: 0.88))
         .font(.title3)
@@ -223,25 +234,39 @@ struct NowPlayingView: View {
         reduceMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity)
     }
 
+    private var repeatValue: String {
+        switch player.repeatMode {
+        case .off: return "Off"
+        case .all: return "All"
+        case .one: return "One"
+        }
+    }
+
     private var bottomBar: some View {
         HStack {
-            paneButton("text.quote", .lyrics)
+            paneButton("text.quote", .lyrics, label: "Lyrics")
             Spacer()
             AirPlayButton().frame(width: 32, height: 32)
+                .accessibilityLabel("AirPlay")
+                .accessibilityHint("Chooses where the audio plays")
             Spacer()
-            paneButton("list.bullet", .queue)
+            paneButton("list.bullet", .queue, label: "Queue")
         }
         .font(.title3)
         .padding(.horizontal, 40).padding(.bottom, 12)
     }
 
-    private func paneButton(_ icon: String, _ target: NowPlayingPane) -> some View {
-        Button { pane = pane == target ? .art : target } label: {
+    private func paneButton(_ icon: String, _ target: NowPlayingPane, label: String) -> some View {
+        let on = pane == target
+        let traits: AccessibilityTraits = on ? [.isButton, .isSelected] : .isButton
+        return Button { pane = on ? .art : target } label: {
             Image(systemName: icon)
-                .foregroundColor(pane == target ? .accentColor : .white.opacity(0.8))
+                .foregroundColor(on ? .accentColor : .white.opacity(0.8))
                 .frame(width: 36, height: 36)
         }
         .buttonStyle(PressableStyle(scale: 0.88))
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(traits)
     }
 }
 
@@ -279,6 +304,17 @@ private struct ProgressSection: View {
                 Text("-" + formatTime(max(0, duration - shown)))
             }
             .font(.caption).monospacedDigit().foregroundColor(.white.opacity(0.6))
+        }
+        // One adjustable element for VoiceOver: swipe up or down to skip 10 s either way.
+        .accessibilityElement()
+        .accessibilityLabel("Seek")
+        .accessibilityValue("\(formatTime(shown)) of \(formatTime(duration))")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: seek(min(max(duration, 0), clock.position + 10))
+            case .decrement: seek(max(0, clock.position - 10))
+            default: break
+            }
         }
     }
 }
