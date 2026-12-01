@@ -177,7 +177,7 @@ struct NowPlayingView: View {
             Button { player.previous() } label: { Image(systemName: "backward.fill").font(.title) }
             Button { player.togglePlay() } label: {
                 if player.isLoading { ProgressView().tint(.white).frame(width: 64, height: 64) }
-                else { Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 64)) }
+                else { Image(systemName: player.wantsPlayback ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 64)) }
             }
             Button { player.next() } label: { Image(systemName: "forward.fill").font(.title) }
             Button { player.cycleRepeat() } label: {

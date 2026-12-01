@@ -52,8 +52,9 @@ final class PlayerService: ObservableObject {
     /// The queue as it was before shuffling, to put the order back.
     private var unshuffled: [Track]?
     /// Whether the user wants music playing: an interruption (a call, Siri) only resumes
-    /// what was playing, and a pause by the user stays paused.
-    private var wantsPlayback = false
+    /// what was playing, and a pause by the user stays paused. The play/pause buttons show it
+    /// (a song loading or buffering shows as playing). Set it with `setWantsPlayback`.
+    @Published private(set) var wantsPlayback = false
     /// Whether music was wanted when the current interruption began: only then may its end resume it.
     private var resumeAfterInterruption = false
 
@@ -206,17 +207,22 @@ final class PlayerService: ObservableObject {
         resumeAfterInterruption = false
         if player.currentItem == nil, current != nil {
             // Still loading: it plays once ready (begin() checks wantsPlayback).
-            if isLoading { wantsPlayback = true; return }
+            if isLoading { setWantsPlayback(true); return }
             start(index: index)
             return
         }
-        wantsPlayback = true
+        setWantsPlayback(true)
         activateSession()
         player.play()
     }
 
+    /// Changes `wantsPlayback` only when it differs, so the views redraw only on a real change.
+    private func setWantsPlayback(_ on: Bool) {
+        if wantsPlayback != on { wantsPlayback = on }
+    }
+
     func pause() {
-        wantsPlayback = false
+        setWantsPlayback(false)
         resumeAfterInterruption = false
         player.pause()
         releaseDuckingSoon()
@@ -263,7 +269,7 @@ final class PlayerService: ObservableObject {
         guard queue.indices.contains(i) else { return }
         index = i
         loadTask?.cancel()
-        wantsPlayback = play
+        setWantsPlayback(play)
         if play { resumeAfterInterruption = false }
         // The old item's observers go with it: a late failure of it mustn't act on this song.
         itemObservers.removeAll()
@@ -348,11 +354,10 @@ final class PlayerService: ObservableObject {
             }
             .store(in: &itemObservers)
 
-        let itemID = ObjectIdentifier(item)
-        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self, weak item] _ in
             Task { @MainActor in
                 // Only for the item still in the player: a Next handled meanwhile has moved on.
-                guard let self, let playing = self.player.currentItem, ObjectIdentifier(playing) == itemID else { return }
+                guard let self, let item, self.player.currentItem === item else { return }
                 self.itemEnded()
             }
         }
@@ -417,17 +422,23 @@ final class PlayerService: ObservableObject {
             start(index: index + 1)
         } else {
             failuresInARow = 0
+            // A load that failed during a call: the call's end still resumes (trying it again).
+            let keep = resumeAfterInterruption
             pause()
+            resumeAfterInterruption = keep
         }
     }
 
     private func advance(auto: Bool) {
         guard !queue.isEmpty else { return }
-        if auto && repeatMode == .one { start(index: index); return }
+        // Next plays; a song ending on its own goes on only if music is still wanted (not
+        // during a call, say): otherwise the next song is made ready, not played.
+        let play = !auto || wantsPlayback
+        if auto && repeatMode == .one { start(index: index, play: play); return }
         if index + 1 < queue.count {
-            start(index: index + 1)
+            start(index: index + 1, play: play)
         } else if repeatMode == .all {
-            start(index: 0)
+            start(index: 0, play: play)
         } else if Self.autoplay, let last = current {
             // End of the queue: keep going with songs like the last one (waiting for the
             // top-up's fetch if one is already running).
@@ -578,8 +589,9 @@ final class PlayerService: ObservableObject {
                 case .began:
                     // Nothing may start playing during it (a load finishing, autoplay), and if
                     // it never ends (another app took over) it stays stopped.
-                    self.resumeAfterInterruption = self.wantsPlayback
-                    self.wantsPlayback = false
+                    // Never lowered here: a second began (a call, then Siri) mustn't forget it.
+                    if self.wantsPlayback { self.resumeAfterInterruption = true }
+                    self.setWantsPlayback(false)
                 case .ended:
                     // Resume only what the interruption stopped, not a song the user had paused.
                     let shouldResume = opts.map { AVAudioSession.InterruptionOptions(rawValue: $0).contains(.shouldResume) } ?? false

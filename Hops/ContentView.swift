@@ -280,7 +280,7 @@ struct MiniPlayer: View {
                 Spacer(minLength: 4)
                 if player.isLoading { ProgressView() }
                 Button { player.togglePlay() } label: {
-                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.title3).frame(width: 34, height: 34)
+                    Image(systemName: player.wantsPlayback ? "pause.fill" : "play.fill").font(.title3).frame(width: 34, height: 34)
                 }
                 Button { player.next() } label: {
                     Image(systemName: "forward.fill").font(.title3).frame(width: 34, height: 34)
