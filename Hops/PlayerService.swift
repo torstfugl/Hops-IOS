@@ -26,8 +26,8 @@ final class PlayerService: ObservableObject {
     /// The first song autoplay added to the queue (shown under an "Autoplay" label).
     @Published private(set) var radioStart: String?
     @Published private(set) var recent: [Track] = PlayerService.loadRecent()
-    /// Shuffle reorders the songs after the one playing, as the desktop app does; turning it
-    /// off puts them back in their first order.
+    /// Shuffle puts the song playing first and the others in random order, as the desktop
+    /// app does; turning it off puts the whole queue back in its first order.
     @Published private(set) var shuffle = false
     @Published var repeatMode: RepeatMode = .off
 
@@ -93,28 +93,69 @@ final class PlayerService: ObservableObject {
         }
     }
 
+    /// As the desktop app (src/ui/queue.rs): on, the song playing first, then all the others
+    /// shuffled, those already played too; off, the whole queue back in its first order, going
+    /// on from the song playing in its own place. The song playing never changes.
     func toggleShuffle() {
         shuffle.toggle()
-        guard index + 1 < queue.count else {
-            unshuffled = shuffle ? queue : nil
+        guard queue.indices.contains(index) else {
+            unshuffled = nil
             return
         }
         if shuffle {
             unshuffled = queue
-            let rest = Array(queue[(index + 1)...]).shuffled()
-            queue.replaceSubrange((index + 1)..., with: rest)
+            var rest = queue
+            let playing = rest.remove(at: index)
+            queue = [playing] + rest.shuffled()
+            index = 0
         } else {
-            // Back in the order they were in; songs added since keep theirs, after those.
             let original = unshuffled ?? []
             unshuffled = nil
-            var position = [String: Int]()
-            for (i, t) in original.enumerated() where position[t.id] == nil { position[t.id] = i }
-            let rest = Array(queue[(index + 1)...]).enumerated().sorted { a, b in
-                let pa = position[a.element.id] ?? Int.max, pb = position[b.element.id] ?? Int.max
-                return pa != pb ? pa < pb : a.offset < b.offset
-            }.map { $0.element }
-            queue.replaceSubrange((index + 1)..., with: rest)
+            unshuffle(to: original)
         }
+    }
+
+    /// Put the queue in `order`'s order (the songs as they were before shuffling), the song
+    /// playing in its place there. Songs that joined while shuffled (Play next, Add to queue,
+    /// autoplay) stay beside it: those that were to come right after it, those that played
+    /// right before. Ported from `unshuffle` in src/ui/queue.rs.
+    private func unshuffle(to order: [Track]) {
+        let cur = index
+        // Each song's place in `order`, a song in it twice taking its places in turn.
+        var places = [String: [Int]]()
+        for (i, t) in order.enumerated() { places[t.id, default: []].append(i) }
+        var place = [Int?]()
+        for t in queue {
+            if var p = places[t.id], !p.isEmpty {
+                place.append(p.removeFirst())
+                places[t.id] = p
+            } else {
+                place.append(nil)
+            }
+        }
+        // Where the song playing goes: its place, or (one that joined) after the nearest
+        // song before it that has one.
+        let at: (Int, Int)
+        if let p = place[cur] {
+            at = (p, 1)
+        } else if let p = place[..<cur].reversed().compactMap({ $0 }).first {
+            at = (p, 2)
+        } else {
+            at = (0, 0)
+        }
+        func key(_ i: Int) -> (Int, Int) {
+            if let p = place[i] { return (p, 1) }
+            if at.1 != 1 { return at }
+            return (at.0, i < cur ? 0 : 2)
+        }
+        // Songs with the same key keep the order they had.
+        let newOrder = queue.indices.sorted { a, b in
+            let ka = key(a), kb = key(b)
+            return ka != kb ? ka < kb : a < b
+        }
+        let old = queue
+        queue = newOrder.map { old[$0] }
+        index = newOrder.firstIndex(of: cur) ?? 0
     }
 
     func playNext(_ track: Track) {
