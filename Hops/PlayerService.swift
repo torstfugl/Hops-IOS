@@ -23,6 +23,8 @@ final class PlayerService: ObservableObject {
     @Published private(set) var duration: Double = 0
     @Published var errorMessage: String?
     @Published var showNowPlaying = false
+    /// The first song autoplay added to the queue (shown under an "Autoplay" label).
+    @Published private(set) var radioStart: String?
     @Published private(set) var recent: [Track] = PlayerService.loadRecent()
     @Published var shuffle = false
     @Published var repeatMode: RepeatMode = .off
@@ -52,6 +54,7 @@ final class PlayerService: ObservableObject {
 
     func play(_ track: Track, in tracks: [Track]) {
         queue = tracks
+        radioStart = nil
         start(index: tracks.firstIndex(of: track) ?? 0)
     }
 
@@ -70,6 +73,18 @@ final class PlayerService: ObservableObject {
 
     func addToQueue(_ track: Track) {
         if queue.isEmpty { play(track, in: [track]) } else { queue.append(track) }
+    }
+
+    /// Reorder the songs after the one playing.
+    func moveUpcoming(from source: IndexSet, to destination: Int) {
+        guard index + 1 <= queue.count else { return }
+        var upcoming = Array(queue[(index + 1)...])
+        upcoming.move(fromOffsets: source, toOffset: destination)
+        queue.replaceSubrange((index + 1)..., with: upcoming)
+    }
+
+    func removeUpcoming(at offsets: IndexSet) {
+        queue.remove(atOffsets: IndexSet(offsets.map { $0 + index + 1 }))
     }
 
     func jump(to i: Int) { if queue.indices.contains(i) { start(index: i) } }
@@ -139,7 +154,7 @@ final class PlayerService: ObservableObject {
                 try Task.checkCancellation()
                 guard let self, self.current?.id == track.id else { return }
                 self.currentStream = stream
-                if let d = stream.duration, d > 0 { self.duration = d }
+                self.duration = Self.settle(list: track.duration, stream: stream.duration, item: nil, fallback: self.duration)
                 if let url = stream.progressive {
                     await self.begin(url: url, progressive: true, from: 0)
                 } else if let manifest = stream.hlsManifest {
@@ -152,6 +167,20 @@ final class PlayerService: ObservableObject {
             }
         }
         topUpRadioIfNeeded()
+    }
+
+    /// How long the song is. AVPlayer's own figure can be wrong for these streams (a song that
+    /// ends at 3:00 showing 7:00), so it is checked against YouTube's and the list's: with
+    /// three figures the middle one wins, with two YouTube's, and AVPlayer's only when it
+    /// is all there is.
+    private static func settle(list: Double?, stream: Double?, item: Double?, fallback: Double) -> Double {
+        let known = [list, stream, item].compactMap { $0 }.filter { $0 > 0 }
+        switch known.count {
+        case 0: return fallback
+        case 1: return known[0]
+        case 2: return stream ?? list ?? item ?? fallback
+        default: return known.sorted()[1]
+        }
     }
 
     private func begin(url: URL, progressive: Bool, from seconds: Double) async {
@@ -172,7 +201,7 @@ final class PlayerService: ObservableObject {
                     self.isLoading = false
                     self.failuresInARow = 0
                     let d = item.duration.seconds
-                    if d.isFinite, d > 0 { self.duration = d }
+                    self.duration = Self.settle(list: self.current?.duration, stream: self.currentStream?.duration, item: d.isFinite ? d : nil, fallback: self.duration)
                     self.updateNowPlayingInfo()
                 case .failed:
                     self.itemFailed(item.error)
@@ -300,7 +329,9 @@ final class PlayerService: ObservableObject {
         defer { fetchingRadio = false }
         guard let songs = try? await YTMClient.shared.radio(for: track.id) else { return }
         let known = Set(queue.map(\.id))
-        queue.append(contentsOf: songs.filter { !known.contains($0.id) })
+        let fresh = songs.filter { !known.contains($0.id) }
+        if radioStart == nil, let first = fresh.first { radioStart = first.id }
+        queue.append(contentsOf: fresh)
     }
 
     // MARK: Player state

@@ -45,7 +45,7 @@ struct HomeView: View {
                 .animation(.easeInOut(duration: 0.25), value: waiting)
                 .animation(.easeInOut(duration: 0.25), value: selected)
             }
-            .background(AmbientTint())
+            .background(AmbientTint(tab: .home))
             .navigationTitle("Home")
             .refreshable { await fetch(selected, params(for: selected)) }
             .task(id: auth.epoch) { await reload() }

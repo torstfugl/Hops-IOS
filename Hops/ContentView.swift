@@ -4,6 +4,7 @@ import SwiftUI
 /// out of the way (as in Apple Music).
 final class UIState: ObservableObject {
     @Published var searching = false
+    @Published var tab: AppTab = .home
 }
 
 enum AppTab: CaseIterable {
@@ -44,7 +45,8 @@ struct ContentView: View {
             layer(.library) { LibraryView() }
             layer(.settings) { SettingsView() }
         }
-        .animation(.easeInOut(duration: 0.32), value: tab)
+        .animation(.easeInOut(duration: 0.3), value: tab)
+        .onChange(of: tab) { ui.tab = $0 }
         .task(id: player.current?.thumbnail) { await theme.follow(player.current?.thumbnail) }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !ui.searching {
@@ -57,7 +59,9 @@ struct ContentView: View {
         }
         .animation(.easeInOut(duration: 0.28), value: ui.searching)
         .sheet(isPresented: $player.showNowPlaying) {
-            NowPlayingView().environmentObject(player)
+            NowPlayingView()
+                .environmentObject(player)
+                .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $auth.showSignIn) {
             SignInView().environmentObject(auth)
@@ -67,7 +71,6 @@ struct ContentView: View {
     private func layer<Content: View>(_ t: AppTab, @ViewBuilder _ content: () -> Content) -> some View {
         content()
             .opacity(tab == t ? 1 : 0)
-            .scaleEffect(tab == t ? 1 : 0.985)
             .allowsHitTesting(tab == t)
             .accessibilityHidden(tab != t)
     }
@@ -112,14 +115,24 @@ struct RouteView: View {
 
 // MARK: Shared pieces
 
+/// A cover: decoded off the main thread, downsized to what it's drawn at, and remembered.
 struct Artwork: View {
     let url: URL?
+    var pixels: CGFloat = 420
+    @State private var image: UIImage?
+
     var body: some View {
-        AsyncImage(url: url, transaction: Transaction(animation: .easeIn(duration: 0.25))) { phase in
-            switch phase {
-            case .success(let image): image.resizable().aspectRatio(contentMode: .fill).transition(.opacity)
-            default: Rectangle().fill(.quaternary).overlay(Image(systemName: "music.note").foregroundStyle(.secondary))
+        ZStack {
+            Rectangle().fill(.quaternary).overlay(Image(systemName: "music.note").foregroundStyle(.secondary))
+            if let image {
+                Image(uiImage: image).resizable().aspectRatio(contentMode: .fill).transition(.opacity)
             }
+        }
+        .task(id: url) {
+            guard let url else { image = nil; return }
+            if let hit = ImageCache.cached(url, pixels: pixels) { image = hit; return }
+            let loaded = await ImageCache.load(url, pixels: pixels)
+            withAnimation(.easeIn(duration: 0.25)) { image = loaded }
         }
     }
 }

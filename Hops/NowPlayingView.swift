@@ -1,53 +1,6 @@
 import AVKit
 import SwiftUI
 
-/// The cover as a living background, like the desktop's: the cover shrunk to a handful of
-/// pixels (so it's already a soft blur), scaled up well past the screen, and slowly drifting,
-/// turning and breathing while music plays. Falls back to a plain tint until the cover is here.
-struct AnimatedBackdrop: View {
-    @EnvironmentObject var theme: Theme
-    @EnvironmentObject var player: PlayerService
-    @AppStorage("animatedBackground") private var animated = true
-
-    var body: some View {
-        ZStack {
-            Color.black
-            if let image = theme.artSmall {
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !(animated && player.isPlaying))) { ctx in
-                    let t = animated ? ctx.date.timeIntervalSinceReferenceDate : 0
-                    GeometryReader { g in
-                        let side = max(g.size.width, g.size.height)
-                        ZStack {
-                            layer(image, side: side * 1.7, x: sin(t / 11) * 0.16, y: cos(t / 13) * 0.12, turn: t * 3.0, breathe: 1 + 0.035 * sin(t / 2.3), size: g.size)
-                            layer(image, side: side * 1.4, x: cos(t / 9) * 0.2, y: sin(t / 12) * 0.16, turn: -t * 4.5, breathe: 1 + 0.03 * cos(t / 1.9), size: g.size)
-                                .opacity(0.55)
-                        }
-                        .frame(width: g.size.width, height: g.size.height)
-                        .clipped()
-                    }
-                }
-                .saturation(1.5)
-                .transition(.opacity)
-            } else {
-                theme.ambient.opacity(0.6)
-            }
-            LinearGradient(colors: [.black.opacity(0.2), .black.opacity(0.7)], startPoint: .top, endPoint: .bottom)
-        }
-        .ignoresSafeArea()
-        .animation(.easeInOut(duration: 0.8), value: theme.artSmall != nil)
-    }
-
-    private func layer(_ image: UIImage, side: CGFloat, x: Double, y: Double, turn: Double, breathe: Double, size: CGSize) -> some View {
-        Image(uiImage: image)
-            .resizable()
-            .interpolation(.high)
-            .frame(width: side, height: side)
-            .scaleEffect(breathe)
-            .rotationEffect(.degrees(turn))
-            .offset(x: size.width * x, y: size.height * y)
-    }
-}
-
 /// The system's AirPlay speaker picker.
 struct AirPlayButton: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
@@ -64,28 +17,42 @@ private enum NowPlayingPane { case art, lyrics, queue }
 
 struct NowPlayingView: View {
     @EnvironmentObject var player: PlayerService
-    @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var theme: Theme
     @AppStorage("autoHideControls") private var autoHide = true
     @AppStorage("ambientLight") private var ambientLight = true
     @State private var pane: NowPlayingPane = .art
     @State private var controlsVisible = true
     @State private var hideTask: Task<Void, Never>?
+    @State private var editMode: EditMode = .inactive
+    @Namespace private var morph
+
+    private var artSide: CGFloat { min(UIScreen.main.bounds.width - 56, 460) }
 
     var body: some View {
         ZStack {
-            AnimatedBackdrop()
+            AmbientTint(dim: 0.55)
+            LinearGradient(colors: [.black.opacity(0.1), .black.opacity(0.55)], startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
             VStack(spacing: 14) {
-                topBar
+                if pane == .art { Spacer(minLength: 0) }
+                header.padding(.horizontal, 28)
                 Group {
                     switch pane {
-                    case .art: artPane
-                    case .lyrics: lyricsPane
-                    case .queue: queuePane
+                    case .art:
+                        Spacer(minLength: 0)
+                    case .lyrics:
+                        LyricsView()
+                            .mask(
+                                LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.06),
+                                                       .init(color: .black, location: 0.9), .init(color: .clear, location: 1)],
+                                               startPoint: .top, endPoint: .bottom)
+                            )
+                            .transition(.opacity)
+                    case .queue:
+                        queuePane.transition(.opacity)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .transition(.opacity)
 
                 VStack(spacing: 14) {
                     ProgressSection(clock: player.clock, duration: player.duration) { player.seek(to: $0) }
@@ -96,10 +63,11 @@ struct NowPlayingView: View {
                 .opacity(controlsVisible ? 1 : 0)
                 .allowsHitTesting(controlsVisible)
             }
+            .padding(.top, 26)
         }
         .foregroundColor(.white)
         .preferredColorScheme(.dark)
-        .animation(.easeInOut(duration: 0.25), value: pane)
+        .animation(.spring(response: 0.5, dampingFraction: 0.86), value: pane)
         .simultaneousGesture(TapGesture().onEnded { poke() })
         .onAppear { poke() }
         .onChange(of: pane) { _ in poke() }
@@ -117,58 +85,31 @@ struct NowPlayingView: View {
         }
     }
 
-    private var topBar: some View {
-        HStack {
-            Button { dismiss() } label: { Image(systemName: "chevron.down").font(.title3.weight(.semibold)).padding(8) }
-            Spacer()
-            Capsule().fill(Color.white.opacity(0.35)).frame(width: 40, height: 5)
-            Spacer()
-            Color.clear.frame(width: 36, height: 36)
-        }
-        .padding(.horizontal, 16).padding(.top, 8)
-    }
+    // MARK: Header: the cover and title morph between the big and the compact layout
 
-    private var artPane: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Spacer(minLength: 0)
-            Artwork(url: player.current?.thumbnail)
-                .aspectRatio(1, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 14))
-                .shadow(color: ambientLight ? theme.glow.opacity(0.55) : .black.opacity(0.5), radius: ambientLight ? 46 : 24, y: 12)
-            titleBlock
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 28)
-    }
-
-    private var lyricsPane: some View {
-        VStack(spacing: 0) {
+    @ViewBuilder private var header: some View {
+        if pane == .art {
+            VStack(alignment: .leading, spacing: 18) {
+                cover(side: artSide)
+                titleBlock
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
             HStack(spacing: 12) {
-                Artwork(url: player.current?.thumbnail).frame(width: 52, height: 52).clipShape(RoundedRectangle(cornerRadius: 8))
+                cover(side: 52)
                 titleBlock
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 28).padding(.bottom, 4)
-            LyricsView()
-                .mask(
-                    LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.06),
-                                           .init(color: .black, location: 0.9), .init(color: .clear, location: 1)],
-                                   startPoint: .top, endPoint: .bottom)
-                )
         }
     }
 
-    private var queuePane: some View {
-        List {
-            ForEach(Array(player.queue.enumerated()), id: \.offset) { i, track in
-                Button { player.jump(to: i) } label: { TrackRow(track: track, highlighted: i == player.index) }
-                    .buttonStyle(.plain)
-                    .listRowBackground(Color.clear)
-            }
-            .onDelete { player.remove(at: $0) }
-        }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
+    private func cover(side: CGFloat) -> some View {
+        let big = pane == .art
+        return Artwork(url: player.current?.thumbnail, pixels: 900)
+            .matchedGeometryEffect(id: "cover", in: morph)
+            .frame(width: side, height: side)
+            .clipShape(RoundedRectangle(cornerRadius: big ? 14 : 8, style: .continuous))
+            .shadow(color: big && ambientLight ? theme.glow.opacity(0.55) : .black.opacity(0.35), radius: big ? 40 : 6, y: big ? 12 : 2)
     }
 
     private var titleBlock: some View {
@@ -177,8 +118,56 @@ struct NowPlayingView: View {
             Text(player.current?.subtitle ?? "").foregroundColor(.white.opacity(0.65)).lineLimit(1)
             if let e = player.errorMessage { Text(e).font(.caption).foregroundColor(.red) }
         }
+        .matchedGeometryEffect(id: "title", in: morph)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+
+    // MARK: Playing next
+
+    private var queuePane: some View {
+        let upcoming = Array(player.queue.enumerated()).filter { $0.offset > player.index }
+        return List {
+            if let cur = player.current {
+                Section {
+                    TrackRow(track: cur, highlighted: true).listRowBackground(Color.clear)
+                } header: { sectionLabel("Now playing") }
+            }
+            Section {
+                ForEach(upcoming, id: \.offset) { i, track in
+                    VStack(alignment: .leading, spacing: 8) {
+                        if track.id == player.radioStart {
+                            Label("Autoplay: similar songs", systemImage: "sparkles")
+                                .font(.caption.weight(.semibold)).foregroundColor(.white.opacity(0.55)).padding(.top, 6)
+                        }
+                        Button { player.jump(to: i) } label: { TrackRow(track: track) }.buttonStyle(.plain)
+                    }
+                    .listRowBackground(Color.clear)
+                }
+                .onMove { player.moveUpcoming(from: $0, to: $1) }
+                .onDelete { player.removeUpcoming(at: $0) }
+            } header: {
+                HStack {
+                    sectionLabel("Playing next")
+                    Spacer()
+                    Button(editMode == .active ? "Done" : "Edit") {
+                        withAnimation { editMode = editMode == .active ? .inactive : .active }
+                    }
+                    .font(.subheadline.weight(.semibold)).textCase(nil)
+                }
+            } footer: {
+                if upcoming.isEmpty { Text("Nothing queued. Autoplay adds similar songs when this runs out.").font(.footnote) }
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .environment(\.editMode, $editMode)
+    }
+
+    private func sectionLabel(_ text: String) -> some View {
+        Text(text).font(.footnote.weight(.semibold)).foregroundColor(.white.opacity(0.6)).textCase(nil)
+    }
+
+    // MARK: Controls
 
     private var controls: some View {
         HStack(spacing: 34) {

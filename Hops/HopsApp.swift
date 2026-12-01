@@ -16,6 +16,11 @@ struct HopsApp: App {
         }
     }
 
+    init() {
+        // Covers are fetched once and kept: scrolling and tab switches don't download them again.
+        URLCache.shared = URLCache(memoryCapacity: 64 << 20, diskCapacity: 400 << 20)
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()
@@ -24,6 +29,8 @@ struct HopsApp: App {
                 .environmentObject(theme)
                 .environmentObject(ui)
                 .tint(theme.accent)
+                .accentColor(theme.accent)
+                .toggleStyle(AccentToggleStyle())
                 .preferredColorScheme(scheme)
         }
     }

@@ -21,7 +21,7 @@ struct SearchView: View {
                 if !submitted.isEmpty && !focused { filterChips }
                 content
             }
-            .background(AmbientTint())
+            .background(AmbientTint(tab: .search))
             .navigationTitle("Search")
             .navigationDestination(for: Route.self) { RouteView(route: $0) }
             .task(id: text) { await loadSuggestions() }

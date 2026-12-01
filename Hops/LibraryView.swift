@@ -58,7 +58,7 @@ struct LibraryView: View {
                 }
             }
             .scrollContentBackground(.hidden)
-            .background(AmbientTint())
+            .background(AmbientTint(tab: .library))
             .navigationTitle("Library")
             .navigationDestination(for: Route.self) { RouteView(route: $0) }
         }

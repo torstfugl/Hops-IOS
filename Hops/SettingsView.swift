@@ -6,7 +6,7 @@ struct SettingsView: View {
     @EnvironmentObject var theme: Theme
     @AppStorage("appearance") private var appearance = "dark"
     @AppStorage("autoplay") private var autoplay = true
-    @AppStorage("animatedBackground") private var animatedBackground = true
+    @AppStorage("coverBackground") private var coverBackground = true
     @AppStorage("ambientLight") private var ambientLight = true
     @AppStorage("autoHideControls") private var autoHideControls = true
     @AppStorage("seekKnobAlways") private var seekKnobAlways = false
@@ -57,7 +57,7 @@ struct SettingsView: View {
                 }
 
                 Section("Now playing") {
-                    Toggle("Animated background", isOn: $animatedBackground)
+                    Toggle("Animated cover background", isOn: $coverBackground)
                     Toggle("Ambient light", isOn: $ambientLight)
                     Toggle("Auto-hide controls on lyrics", isOn: $autoHideControls)
                     Toggle("Always show the seek knob", isOn: $seekKnobAlways)
@@ -88,7 +88,7 @@ struct SettingsView: View {
                 }
             }
             .scrollContentBackground(.hidden)
-            .background(AmbientTint())
+            .background(AmbientTint(tab: .settings))
             .navigationTitle("Settings")
             .confirmationDialog("Sign out of YouTube Music?", isPresented: $confirmSignOut, titleVisibility: .visible) {
                 Button("Sign out", role: .destructive) { auth.signOut() }

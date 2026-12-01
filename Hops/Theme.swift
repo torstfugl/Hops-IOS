@@ -97,17 +97,22 @@ final class Theme: ObservableObject {
         artURL = url
         guard let url else {
             withAnimation(.easeInOut(duration: 0.8)) { art = nil; artSmall = nil }
+            BackdropEngine.shared.setCover(nil)
             return
         }
         if let hit = Self.cache.object(forKey: url as NSURL) {
             withAnimation(.easeInOut(duration: 0.8)) { art = hit.color; artSmall = hit.small }
+            BackdropEngine.shared.setCover(hit.small)
             return
         }
         guard let (data, _) = try? await URLSession.shared.data(from: url),
               let image = UIImage(data: data), let c = ArtPalette.dominant(image) else { return }
-        let small = image.shrunk(to: 48)
+        let small = image.shrunk(to: 64)
         Self.cache.setObject(ArtInfo(color: c, small: small), forKey: url as NSURL)
-        if artURL == url { withAnimation(.easeInOut(duration: 0.8)) { art = c; artSmall = small } }
+        if artURL == url {
+            withAnimation(.easeInOut(duration: 0.8)) { art = c; artSmall = small }
+            BackdropEngine.shared.setCover(small)
+        }
     }
 
     private static func hex(_ c: Color) -> String {
@@ -172,20 +177,6 @@ extension UIColor {
     }
 }
 
-/// The screen's backdrop: the playing song's colour fading to the base background.
-struct AmbientTint: View {
-    @EnvironmentObject var theme: Theme
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        LinearGradient(
-            colors: [theme.ambient.opacity(scheme == .dark ? 0.95 : 0.3), Color(.systemBackground)],
-            startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.7)
-        )
-        .ignoresSafeArea()
-    }
-}
-
 extension UIImage {
     /// A square copy `side` pixels across.
     func shrunk(to side: CGFloat) -> UIImage {
@@ -218,6 +209,38 @@ private struct AccentButtonBody: View {
     }
 }
 
+/// A switch that stays readable whatever the accent is: on, the track is the accent and the
+/// knob is the colour that sits on it (black on white); off, a grey track with a white knob.
+struct AccentToggleStyle: ToggleStyle {
+    func makeBody(configuration: ToggleStyleConfiguration) -> some View {
+        AccentToggleBody(configuration: configuration)
+    }
+}
+
+private struct AccentToggleBody: View {
+    let configuration: ToggleStyleConfiguration
+    @EnvironmentObject var theme: Theme
+
+    var body: some View {
+        HStack {
+            configuration.label
+            Spacer()
+            ZStack(alignment: configuration.isOn ? .trailing : .leading) {
+                Capsule()
+                    .fill(configuration.isOn ? theme.accent : Color.white.opacity(0.25))
+                    .frame(width: 51, height: 31)
+                Circle()
+                    .fill(configuration.isOn ? theme.onAccent : Color.white)
+                    .frame(width: 27, height: 27)
+                    .padding(2)
+                    .shadow(color: .black.opacity(0.2), radius: 2, y: 1)
+            }
+            .animation(.spring(response: 0.3, dampingFraction: 0.8), value: configuration.isOn)
+            .onTapGesture { configuration.isOn.toggle() }
+        }
+    }
+}
+
 /// Three bars that dance: marks the song that's playing in a list.
 struct PlayingBars: View {
     let animating: Bool
@@ -233,5 +256,42 @@ struct PlayingBars: View {
             }
             .frame(height: 18, alignment: .bottom)
         }
+    }
+}
+
+/// Decoded, downsized covers, kept in memory: scrolling back to a row doesn't download or
+/// decode it again, and decoding happens off the main thread.
+enum ImageCache {
+    private static let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.totalCostLimit = 120 * 1024 * 1024
+        return c
+    }()
+
+    private static func key(_ url: URL, _ pixels: CGFloat) -> NSString { "\(url.absoluteString)@\(Int(pixels))" as NSString }
+
+    static func cached(_ url: URL, pixels: CGFloat) -> UIImage? { cache.object(forKey: key(url, pixels)) }
+
+    static func load(_ url: URL, pixels: CGFloat) async -> UIImage? {
+        if let hit = cached(url, pixels: pixels) { return hit }
+        guard let (data, _) = try? await URLSession.shared.data(from: url) else { return nil }
+        let image = await Task.detached(priority: .userInitiated) { downsample(data, maxPixel: pixels) }.value
+        if let image {
+            cache.setObject(image, forKey: key(url, pixels), cost: Int(image.size.width * image.size.height * 4 * image.scale * image.scale))
+        }
+        return image
+    }
+
+    private static func downsample(_ data: Data, maxPixel: CGFloat) -> UIImage? {
+        let opts = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let src = CGImageSourceCreateWithData(data as CFData, opts) else { return nil }
+        let o: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, o as CFDictionary) else { return nil }
+        return UIImage(cgImage: cg)
     }
 }
