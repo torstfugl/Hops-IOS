@@ -123,12 +123,31 @@ private struct Credit: View {
 
 /// Time-synced lyrics: the line being sung is bright and big, word by word when the
 /// source times its words, and the view follows it.
+///
+/// The 30 fps timeline only runs while music plays. Paused, the view still redraws when the
+/// clock moves (a seek), so the highlighted line follows it. Each line redraws only when its
+/// own state changes; only the line being sung follows the time from frame to frame.
 private struct SyncedLyricsView: View {
     let lyrics: Lyrics
     @EnvironmentObject var player: PlayerService
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { _ in
+        SyncedLyricsTimeline(lyrics: lyrics, clock: player.clock, player: player, reduceMotion: reduceMotion)
+    }
+}
+
+private struct SyncedLyricsTimeline: View {
+    let lyrics: Lyrics
+    /// Watched so a seek while paused (no timeline ticks then) still moves the highlight.
+    @ObservedObject var clock: PlaybackClock
+    @ObservedObject var player: PlayerService
+    let reduceMotion: Bool
+
+    private var follow: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.55) }
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !player.isPlaying)) { _ in
             let ms = Int(player.now() * 1000)
             let active = lyrics.activeIndex(at: ms)
             ScrollViewReader { proxy in
@@ -136,9 +155,13 @@ private struct SyncedLyricsView: View {
                     LazyVStack(alignment: .leading, spacing: 22) {
                         Color.clear.frame(height: 40)
                         ForEach(Array(lyrics.lines.enumerated()), id: \.offset) { i, line in
-                            LyricLineView(line: line, index: i, active: active, ms: ms)
+                            LyricLineView(line: line, index: i, state: LyricLineState(index: i, active: active),
+                                          ms: i == active ? ms : 0, reduceMotion: reduceMotion)
+                                .equatable()
                                 .id(i)
-                                .onTapGesture { player.seek(to: Double(line.start) / 1000) }
+                                .onTapGesture { seek(to: line) }
+                                .accessibilityAddTraits(.isButton)
+                                .accessibilityHint("Plays from this line")
                         }
                         Credit(lyrics: lyrics)
                         Color.clear.frame(height: 160)
@@ -147,7 +170,7 @@ private struct SyncedLyricsView: View {
                 }
                 .onChange(of: active) { new in
                     guard let new else { return }
-                    withAnimation(.easeInOut(duration: 0.55)) { proxy.scrollTo(new, anchor: UnitPoint(x: 0.5, y: 0.3)) }
+                    withAnimation(follow) { proxy.scrollTo(new, anchor: UnitPoint(x: 0.5, y: 0.3)) }
                 }
                 // Opened mid-song: start at the line being sung, not at the top.
                 // (On the next turn of the run loop: before layout, iOS 16 often ignores it.)
@@ -158,28 +181,54 @@ private struct SyncedLyricsView: View {
             }
         }
     }
+
+    private func seek(to line: LyricLine) {
+        player.seek(to: Double(line.start) / 1000)
+    }
 }
 
-private struct LyricLineView: View {
+/// Where a line stands against the one being sung.
+private enum LyricLineState: Equatable {
+    case past, active, future
+
+    init(index: Int, active: Int?) {
+        let a = active ?? -1
+        if index == a { self = .active } else if index < a { self = .past } else { self = .future }
+    }
+}
+
+/// One line. Equatable, so SwiftUI skips redrawing it while nothing it shows has changed:
+/// its text, its state and, for the line being sung only, the time.
+private struct LyricLineView: View, Equatable {
     let line: LyricLine
     let index: Int
-    let active: Int?
+    let state: LyricLineState
+    /// The time in ms; 0 for every line but the one being sung.
     let ms: Int
+    let reduceMotion: Bool
 
-    private var isActive: Bool { active == index }
-    private var isPast: Bool { (active ?? -1) > index }
+    static func == (a: LyricLineView, b: LyricLineView) -> Bool {
+        a.index == b.index && a.state == b.state && a.ms == b.ms && a.reduceMotion == b.reduceMotion
+            && a.line.start == b.line.start && a.line.text == b.line.text && a.line.parts.count == b.line.parts.count
+    }
+
+    private var isActive: Bool { state == .active }
+    private var isPast: Bool { state == .past }
+    private var scale: CGFloat { isActive || reduceMotion ? 1 : 0.94 }
+    private var scaleAnimation: Animation? { reduceMotion ? nil : .easeOut(duration: 0.35) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if line.text.isEmpty && line.parts.isEmpty {
                 Text("♪").font(.system(size: 28, weight: .bold)).foregroundColor(.white.opacity(isActive ? 0.9 : 0.3))
+                    .accessibilityLabel("Instrumental")
             } else {
                 main
                 if line.parts.contains(where: { $0.bg }) { bgRow }
             }
         }
-        .scaleEffect(isActive ? 1 : 0.94, anchor: .leading)
-        .animation(.easeOut(duration: 0.35), value: isActive)
+        .scaleEffect(scale, anchor: .leading)
+        .animation(scaleAnimation, value: isActive)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
