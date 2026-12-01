@@ -358,12 +358,38 @@ final class PlayerService: ObservableObject {
 
     // MARK: Audio session, interruptions, routes
 
+    /// Settings › Playback › Other apps' audio: "pause" (the default: Hops takes over),
+    /// "mix" (both play) or "duck" (the other app plays quieter while Hops does).
+    private static var audioMode: String { UserDefaults.standard.string(forKey: "audioMode") ?? "pause" }
+    private var appliedAudioMode: String?
+
+    /// The audio session's category. It is set when Hops starts and whenever the setting
+    /// changes, but only activated when a song plays: opening the app doesn't stop
+    /// another app's music.
     private func configureAudioSession() {
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
-        activateSession()
+        applyAudioMode()
+        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.applyAudioMode() }
+        }
     }
 
-    private func activateSession() { try? AVAudioSession.sharedInstance().setActive(true) }
+    private func applyAudioMode() {
+        let mode = Self.audioMode
+        guard mode != appliedAudioMode else { return }
+        appliedAudioMode = mode
+        let options: AVAudioSession.CategoryOptions
+        switch mode {
+        case "mix": options = [.mixWithOthers]
+        case "duck": options = [.duckOthers]
+        default: options = []
+        }
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: options)
+    }
+
+    private func activateSession() {
+        applyAudioMode()
+        try? AVAudioSession.sharedInstance().setActive(true)
+    }
 
     private func observeSystem() {
         let nc = NotificationCenter.default

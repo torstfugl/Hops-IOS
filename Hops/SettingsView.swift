@@ -6,6 +6,7 @@ struct SettingsView: View {
     @EnvironmentObject var theme: Theme
     @AppStorage("appearance") private var appearance = "dark"
     @AppStorage("autoplay") private var autoplay = true
+    @AppStorage("audioMode") private var audioMode = "pause"
     @AppStorage("coverBackground") private var coverBackground = true
     @AppStorage("ambientLight") private var ambientLight = true
     @AppStorage("autoHideControls") private var autoHideControls = true
@@ -65,10 +66,15 @@ struct SettingsView: View {
 
                 Section {
                     Toggle("Autoplay similar songs", isOn: $autoplay)
+                    Picker("Other apps' audio", selection: $audioMode) {
+                        Text("Pause it").tag("pause")
+                        Text("Play together").tag("mix")
+                        Text("Lower its volume").tag("duck")
+                    }
                 } header: {
                     Text("Playback")
                 } footer: {
-                    Text("When the queue runs out, keep playing songs like the last one.")
+                    Text("Autoplay keeps playing songs like the last one when the queue runs out. \"Play together\" lets Hops play over another app's audio instead of pausing it; the lock screen controls may then stay with the other app, and an app that doesn't allow mixing (most music and video apps) still stops Hops if it starts after.")
                 }
 
                 Section("Privacy") {
