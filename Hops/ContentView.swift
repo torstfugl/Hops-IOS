@@ -79,6 +79,8 @@ struct ContentView: View {
                     MiniPlayer()
                     TabBar(selection: $tab)
                 }
+                // The pill rises into place when the first song starts.
+                .animation(.spring(response: 0.4, dampingFraction: 0.85), value: player.current == nil)
                 .background(
                     GeometryReader { g in
                         Color.clear.preference(key: BottomBarHeightKey.self, value: g.size.height)
@@ -125,7 +127,7 @@ struct TabBar: View {
                     .foregroundColor(selection == t ? .accentColor : .secondary)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressableStyle(scale: 0.92))
             }
         }
         .padding(.top, 8).padding(.bottom, 4)
@@ -234,9 +236,9 @@ struct CardView: View {
     var body: some View {
         switch card.kind {
         case .song(let track):
-            Button { player.play(track, in: [track]) } label: { label }.buttonStyle(.plain)
+            Button { player.play(track, in: [track]) } label: { label }.buttonStyle(PressableStyle())
         case .route(let route):
-            NavigationLink(value: route) { label }.buttonStyle(.plain)
+            NavigationLink(value: route) { label }.buttonStyle(PressableStyle())
         }
     }
 
@@ -278,7 +280,7 @@ struct ShelfView: View {
                                     Button { player.play(track, in: shelf.songs) } label: {
                                         TrackRow(track: track, highlighted: player.current?.id == track.id)
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(PressableStyle(scale: 0.98))
                                 }
                             }
                             .frame(width: UIScreen.main.bounds.width - 64)
@@ -297,38 +299,173 @@ struct ShelfView: View {
 }
 
 /// A floating pill: the cover (with the song's progress as a ring around it), the title,
-/// play/pause and next.
+/// play/pause and next. Tap it or swipe it up for Now Playing; swipe it left for the next
+/// song, right for the previous one (or back to the start, as the button does).
 struct MiniPlayer: View {
     @EnvironmentObject var player: PlayerService
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Where the pill has been dragged to (it follows the finger, and slides out on a skip).
+    @State private var offsetX: CGFloat = 0
+    @State private var offsetY: CGFloat = 0
 
     var body: some View {
-        if player.current != nil {
-            HStack(spacing: 10) {
+        if let track = player.current {
+            pill(track).transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    private func pill(_ track: Track) -> some View {
+        HStack(spacing: 10) {
+            cover(track)
+            titles(track)
+            Spacer(minLength: 4)
+            Button { player.togglePlay() } label: { playGlyph }
+                .accessibilityLabel(player.wantsPlayback ? "Pause" : "Play")
+            Button { player.next() } label: {
+                Image(systemName: "forward.fill").font(.title3).frame(width: 34, height: 34)
+            }
+            .accessibilityLabel("Next")
+        }
+        .buttonStyle(PressableStyle(scale: 0.85))
+        .padding(.leading, 8).padding(.trailing, 14).padding(.vertical, 7)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().stroke(Color.white.opacity(0.1)))
+        .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
+        .offset(x: offsetX, y: offsetY)
+        .opacity(dragOpacity)
+        .padding(.horizontal, 12).padding(.bottom, 8)
+        .contentShape(Capsule())
+        .onTapGesture { open() }
+        .gesture(swipe)
+        .accessibilityAction(named: "Open Now Playing") { open() }
+    }
+
+    private func cover(_ track: Track) -> some View {
+        ZStack {
+            Artwork(url: track.thumbnail, pixels: 140).frame(width: 40, height: 40).clipShape(Circle())
+            // Loading: a small spinner over the cover, so nothing else in the pill moves.
+            if player.isLoading {
                 ZStack {
-                    Artwork(url: player.current?.thumbnail, pixels: 140).frame(width: 40, height: 40).clipShape(Circle())
-                    ProgressRing(clock: player.clock, duration: player.duration).frame(width: 46, height: 46)
+                    Circle().fill(Color.black.opacity(0.45))
+                    ProgressView().tint(.white).scaleEffect(0.7)
                 }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(player.current?.title ?? "").lineLimit(1).font(.subheadline.weight(.semibold))
-                    Text(player.current?.artist ?? "").lineLimit(1).font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 4)
-                if player.isLoading { ProgressView() }
-                Button { player.togglePlay() } label: {
-                    Image(systemName: player.wantsPlayback ? "pause.fill" : "play.fill").font(.title3).frame(width: 34, height: 34)
-                }
-                Button { player.next() } label: {
-                    Image(systemName: "forward.fill").font(.title3).frame(width: 34, height: 34)
+                .frame(width: 40, height: 40)
+                .transition(.opacity)
+            }
+            ProgressRing(clock: player.clock, duration: player.duration).frame(width: 46, height: 46)
+        }
+        .animation(.easeInOut(duration: 0.2), value: player.isLoading)
+    }
+
+    /// The title and artist cross-fade when the song changes. A ZStack, so the old and the new
+    /// overlap in place while they fade (an HStack would make the pill's layout jump).
+    private func titles(_ track: Track) -> some View {
+        ZStack(alignment: .leading) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(track.title).lineLimit(1).font(.subheadline.weight(.semibold))
+                Text(track.artist).lineLimit(1).font(.caption).foregroundStyle(.secondary)
+            }
+            .id(track.id)
+            .transition(.opacity)
+        }
+        .animation(.easeInOut(duration: 0.3), value: player.current?.id)
+    }
+
+    private var playGlyph: some View {
+        ZStack {
+            Image(systemName: player.wantsPlayback ? "pause.fill" : "play.fill")
+                .id(player.wantsPlayback)
+                .transition(glyphTransition)
+        }
+        .font(.title3)
+        .frame(width: 34, height: 34)
+        .animation(.spring(response: 0.3, dampingFraction: 0.7), value: player.wantsPlayback)
+    }
+
+    private var glyphTransition: AnyTransition {
+        reduceMotion ? .opacity : .scale(scale: 0.5).combined(with: .opacity)
+    }
+
+    /// The pill fades a little as it is dragged sideways, and on its way out on a skip.
+    private var dragOpacity: Double {
+        let width = max(UIScreen.main.bounds.width, 1)
+        return 1 - 0.6 * Double(min(abs(offsetX) / width, 1))
+    }
+
+    private func open() {
+        player.showNowPlaying = true
+    }
+
+    // MARK: Swipes
+
+    /// Up opens Now Playing; sideways skips. It needs a few points of movement first, so a tap
+    /// on play/pause or next stays a tap, and a drag that starts on them still swipes.
+    private var swipe: some Gesture {
+        DragGesture(minimumDistance: 14)
+            .onChanged { value in
+                let dx = value.translation.width, dy = value.translation.height
+                if abs(dx) > abs(dy) {
+                    offsetX = dx
+                    offsetY = 0
+                } else {
+                    offsetX = 0
+                    // Up follows the finger with some resistance; down barely moves.
+                    offsetY = dy < 0 ? dy * 0.35 : dy * 0.1
                 }
             }
-            .buttonStyle(.plain)
-            .padding(.leading, 8).padding(.trailing, 14).padding(.vertical, 7)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().stroke(Color.white.opacity(0.1)))
-            .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
-            .padding(.horizontal, 12).padding(.bottom, 8)
-            .contentShape(Capsule())
-            .onTapGesture { player.showNowPlaying = true }
+            .onEnded { value in
+                let dx = value.translation.width, dy = value.translation.height
+                let px = value.predictedEndTranslation.width, py = value.predictedEndTranslation.height
+                let flungUp: Bool = (dy < -40 && abs(dy) > 1.5 * abs(dx)) || (py < -120 && abs(py) > 1.5 * abs(px))
+                let sideways: Bool = abs(dx) > abs(dy) && (abs(dx) > 70 || abs(px) > 160)
+                if flungUp {
+                    Haptics.impact(.light)
+                    settle()
+                    open()
+                } else if sideways {
+                    skip(forward: dx < 0)
+                } else {
+                    settle()
+                }
+            }
+    }
+
+    private func settle() {
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+            offsetX = 0
+            offsetY = 0
+        }
+    }
+
+    /// Commits a sideways swipe: the pill slides out the way it was thrown, the song changes,
+    /// and the pill comes back in from the other side. Previous restarts the song when it is a
+    /// few seconds in (as the button does): then the pill just springs back.
+    private func skip(forward: Bool) {
+        Haptics.impact(.medium)
+        let restarts = !forward && (player.position > 3 || player.index == 0)
+        if reduceMotion || restarts {
+            if forward { player.next() } else { player.previous() }
+            if reduceMotion {
+                offsetX = 0
+                offsetY = 0
+            } else {
+                settle()
+            }
+            return
+        }
+        let width = UIScreen.main.bounds.width
+        withAnimation(.easeIn(duration: 0.15)) {
+            offsetX = forward ? -width : width
+            offsetY = 0
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            if forward { player.next() } else { player.previous() }
+            // Jump to the other side without animating, then (a frame later, so the jump is
+            // drawn first) slide back in.
+            offsetX = forward ? width * 0.5 : -width * 0.5
+            try? await Task.sleep(nanoseconds: 20_000_000)
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) { offsetX = 0 }
         }
     }
 }

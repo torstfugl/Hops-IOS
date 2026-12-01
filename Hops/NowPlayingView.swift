@@ -20,6 +20,7 @@ struct NowPlayingView: View {
     @EnvironmentObject var theme: Theme
     @AppStorage("autoHideControls") private var autoHide = true
     @AppStorage("ambientLight") private var ambientLight = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pane: NowPlayingPane = .art
     @State private var controlsVisible = true
     @State private var hideTask: Task<Void, Never>?
@@ -110,6 +111,15 @@ struct NowPlayingView: View {
             .frame(width: side, height: side)
             .clipShape(RoundedRectangle(cornerRadius: big ? 14 : 8, style: .continuous))
             .shadow(color: big && ambientLight ? theme.glow.opacity(0.55) : .black.opacity(0.35), radius: big ? 40 : 6, y: big ? 12 : 2)
+            // Paused, the big cover eases back a little (as in Apple Music). A render effect
+            // outside the matched view, so the cover/lyrics morph still follows the frame.
+            .scaleEffect(coverScale(big: big))
+            .animation(.spring(response: 0.45, dampingFraction: 0.75), value: player.wantsPlayback)
+    }
+
+    private func coverScale(big: Bool) -> CGFloat {
+        guard big, !reduceMotion, player.current != nil, !player.wantsPlayback else { return 1 }
+        return 0.9
     }
 
     private var titleBlock: some View {
@@ -175,18 +185,38 @@ struct NowPlayingView: View {
                 Image(systemName: "shuffle").foregroundColor(player.shuffle ? .accentColor : .white.opacity(0.6))
             }
             Button { player.previous() } label: { Image(systemName: "backward.fill").font(.title) }
-            Button { player.togglePlay() } label: {
-                if player.isLoading { ProgressView().tint(.white).frame(width: 64, height: 64) }
-                else { Image(systemName: player.wantsPlayback ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 64)) }
-            }
+            Button { player.togglePlay() } label: { playGlyph }
+                .accessibilityLabel(player.wantsPlayback ? "Pause" : "Play")
             Button { player.next() } label: { Image(systemName: "forward.fill").font(.title) }
             Button { player.cycleRepeat() } label: {
                 Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
                     .foregroundColor(player.repeatMode == .off ? .white.opacity(0.6) : .accentColor)
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressableStyle(scale: 0.88))
         .font(.title3)
+    }
+
+    /// Play and pause morph into each other (scale and fade) instead of snapping; a spinner
+    /// stands in while the song loads.
+    private var playGlyph: some View {
+        ZStack {
+            if player.isLoading {
+                ProgressView().tint(.white).transition(.opacity)
+            } else {
+                Image(systemName: player.wantsPlayback ? "pause.circle.fill" : "play.circle.fill")
+                    .font(.system(size: 64))
+                    .id(player.wantsPlayback)
+                    .transition(glyphTransition)
+            }
+        }
+        .frame(width: 64, height: 64)
+        .animation(.spring(response: 0.3, dampingFraction: 0.7), value: player.wantsPlayback)
+        .animation(.easeInOut(duration: 0.2), value: player.isLoading)
+    }
+
+    private var glyphTransition: AnyTransition {
+        reduceMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity)
     }
 
     private var bottomBar: some View {
@@ -207,7 +237,7 @@ struct NowPlayingView: View {
                 .foregroundColor(pane == target ? .accentColor : .white.opacity(0.8))
                 .frame(width: 36, height: 36)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressableStyle(scale: 0.88))
     }
 }
 
@@ -227,8 +257,17 @@ private struct ProgressSection: View {
         VStack(spacing: 2) {
             SeekBar(
                 value: shown, total: duration, alwaysKnob: knobAlways, dragging: scrubbing,
-                onScrub: { scrubPosition = $0; scrubbing = true },
-                onCommit: { seek($0); scrubbing = false }
+                onScrub: {
+                    // The first change of a drag is the grab.
+                    if !scrubbing { Haptics.selection() }
+                    scrubPosition = $0
+                    scrubbing = true
+                },
+                onCommit: {
+                    seek($0)
+                    scrubbing = false
+                    Haptics.impact(.soft)
+                }
             )
             HStack {
                 Text(formatTime(shown))
