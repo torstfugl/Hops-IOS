@@ -18,7 +18,7 @@ extension YTMClient {
         var cards = sections.flatMap { $0["gridRenderer"]["items"].array }.compactMap { Self.twoRow($0["musicTwoRowItemRenderer"]) }
         var next = sections.compactMap { Self.gridNext($0["gridRenderer"]) }.first
         for _ in 0..<30 {
-            guard let t = next, let more = try? await webCall("browse", ["continuation": t]) else { break }
+            guard let t = next, let more = try await laterPage({ try await self.webCall("browse", ["continuation": t]) }) else { break }
             let items = more["onResponseReceivedActions"][0]["appendContinuationItemsAction"]["continuationItems"].array
             var page: [JSON]
             if items.isEmpty {
@@ -52,7 +52,7 @@ extension YTMClient {
         var out = cards(rows)
         var next = Self.itemToken(rows) ?? Self.continuation(shelf)
         for _ in 0..<20 {
-            guard let t = next, let more = try? await webCall("browse", ["continuation": t]) else { break }
+            guard let t = next, let more = try await laterPage({ try await self.webCall("browse", ["continuation": t]) }) else { break }
             let appended = more["onResponseReceivedActions"][0]["appendContinuationItemsAction"]["continuationItems"].array
             if appended.isEmpty {
                 let cont = more["continuationContents"]["musicShelfContinuation"]
@@ -79,7 +79,7 @@ extension YTMClient {
         var tracks = rows.compactMap { Self.listItem($0["musicResponsiveListItemRenderer"]) }
         var next = Self.itemToken(rows) ?? Self.continuation(shelf)
         while tracks.count < 2000, let t = next {
-            guard let (songs, token) = try? await continuePage(t), !songs.isEmpty else { break }
+            guard let (songs, token) = try await laterPage({ try await self.continuePage(t) }), !songs.isEmpty else { break }
             tracks.append(contentsOf: songs)
             next = token
         }
@@ -99,6 +99,17 @@ extension YTMClient {
             }
         }
         return MusicCollection(id: "history", isAlbum: false, title: "History", subtitle: "\(tracks.count) songs", description: nil, thumbnail: nil, tracks: tracks)
+    }
+
+    /// A page after the first. A failure keeps the pages already read (nil: stop there), but
+    /// a cancellation is passed on, so a list cut short isn't taken for the whole of it.
+    private func laterPage<T>(_ load: () async throws -> T) async throws -> T? {
+        do {
+            return try await load()
+        } catch {
+            if isCancellation(error) || Task.isCancelled { throw error }
+            return nil
+        }
     }
 
     private func requireSignIn() throws {
