@@ -328,8 +328,13 @@ final class PlayerService: ObservableObject {
             }
             .store(in: &itemObservers)
 
+        let itemID = ObjectIdentifier(item)
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.itemEnded() }
+            Task { @MainActor in
+                // Only for the item still in the player: a Next handled meanwhile has moved on.
+                guard let self, let playing = self.player.currentItem, ObjectIdentifier(playing) == itemID else { return }
+                self.itemEnded()
+            }
         }
 
         player.replaceCurrentItem(with: item)
