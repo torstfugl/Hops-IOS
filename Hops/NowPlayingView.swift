@@ -104,16 +104,18 @@ struct NowPlayingView: View {
         }
     }
 
+    /// Paused, the big cover eases back a little (as in Apple Music). The shrink is the
+    /// matched view's own frame, so a pane switch while paused morphs from the size shown
+    /// (no jump); the outer frame keeps the slot's size, so the title below doesn't move.
     private func cover(side: CGFloat) -> some View {
         let big = pane == .art
+        let shown = side * coverScale(big: big)
         return Artwork(url: player.current?.thumbnail, pixels: 900)
             .matchedGeometryEffect(id: "cover", in: morph)
-            .frame(width: side, height: side)
+            .frame(width: shown, height: shown)
             .clipShape(RoundedRectangle(cornerRadius: big ? 14 : 8, style: .continuous))
             .shadow(color: big && ambientLight ? theme.glow.opacity(0.55) : .black.opacity(0.35), radius: big ? 40 : 6, y: big ? 12 : 2)
-            // Paused, the big cover eases back a little (as in Apple Music). A render effect
-            // outside the matched view, so the cover/lyrics morph still follows the frame.
-            .scaleEffect(coverScale(big: big))
+            .frame(width: side, height: side)
             .animation(.spring(response: 0.45, dampingFraction: 0.75), value: player.wantsPlayback)
     }
 
