@@ -185,7 +185,8 @@ struct TrackRow: View {
                 }
                 .frame(width: 24)
             } else {
-                Artwork(url: track.thumbnail)
+                // 48 pt at 3x: decoding 420 px for it costs eight times the memory.
+                Artwork(url: track.thumbnail, pixels: 150)
                     .frame(width: 48, height: 48)
                     .overlay {
                         if highlighted {
@@ -210,7 +211,7 @@ struct CardRow: View {
     let card: Card
     var body: some View {
         HStack(spacing: 12) {
-            Artwork(url: card.thumbnail)
+            Artwork(url: card.thumbnail, pixels: 180)
                 .frame(width: 56, height: 56)
                 .clipShape(RoundedRectangle(cornerRadius: card.round ? 28 : 6))
             VStack(alignment: .leading, spacing: 2) {
@@ -240,7 +241,7 @@ struct CardView: View {
 
     private var label: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Artwork(url: card.thumbnail)
+            Artwork(url: card.thumbnail, pixels: 450)
                 .frame(width: side, height: side)
                 .clipShape(RoundedRectangle(cornerRadius: card.round ? side / 2 : 8))
             Text(card.title).font(.subheadline.weight(.medium)).lineLimit(2).multilineTextAlignment(.leading)
@@ -303,7 +304,7 @@ struct MiniPlayer: View {
         if player.current != nil {
             HStack(spacing: 10) {
                 ZStack {
-                    Artwork(url: player.current?.thumbnail).frame(width: 40, height: 40).clipShape(Circle())
+                    Artwork(url: player.current?.thumbnail, pixels: 140).frame(width: 40, height: 40).clipShape(Circle())
                     ProgressRing(clock: player.clock, duration: player.duration).frame(width: 46, height: 46)
                 }
                 VStack(alignment: .leading, spacing: 1) {
