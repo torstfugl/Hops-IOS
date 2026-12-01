@@ -30,6 +30,7 @@ struct ArtistView: View {
                 ProgressView()
             }
         }
+        .background(AmbientTint())
         .navigationBarTitleDisplayMode(.inline)
         .task { if page == nil { await load() } }
     }

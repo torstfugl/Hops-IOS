@@ -29,7 +29,9 @@ struct HomeView: View {
                     if waiting || (shown == nil && error == nil) {
                         SkeletonShelves()
                     } else if let shown {
-                        ForEach(shown.shelves) { ShelfView(shelf: $0) }
+                        ForEach(Array(shown.shelves.enumerated()), id: \.element.id) { i, shelf in
+                            ShelfView(shelf: shelf).fadeIn(delay: Double(min(i, 4)) * 0.06)
+                        }
                         if shown.continuation != nil {
                             Color.clear.frame(height: 1)
                                 .task(id: shown.continuation) { await loadMore() }
@@ -42,6 +44,7 @@ struct HomeView: View {
                 .animation(.easeInOut(duration: 0.25), value: waiting)
                 .animation(.easeInOut(duration: 0.25), value: selected)
             }
+            .background(AmbientTint())
             .navigationTitle("Home")
             .refreshable { await fetch(selected, params(for: selected)) }
             .task(id: auth.epoch) { await reload() }

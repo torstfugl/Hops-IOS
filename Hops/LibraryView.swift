@@ -57,6 +57,8 @@ struct LibraryView: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(AmbientTint())
             .navigationTitle("Library")
             .navigationDestination(for: Route.self) { RouteView(route: $0) }
         }
@@ -105,6 +107,7 @@ struct LibraryCardsView: View {
                         }
                     }
                     .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
                 }
             } else if let error {
                 ErrorView(message: error) { Task { await load() } }
@@ -112,6 +115,7 @@ struct LibraryCardsView: View {
                 ProgressView()
             }
         }
+        .background(AmbientTint())
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .task { if cards == nil { await load() } }

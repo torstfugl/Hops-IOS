@@ -4,6 +4,8 @@ import SwiftUI
 struct HopsApp: App {
     @StateObject private var player = PlayerService()
     @StateObject private var auth = AuthService()
+    @StateObject private var theme = Theme()
+    @StateObject private var ui = UIState()
     @AppStorage("appearance") private var appearance = "dark"
 
     private var scheme: ColorScheme? {
@@ -19,6 +21,9 @@ struct HopsApp: App {
             ContentView()
                 .environmentObject(player)
                 .environmentObject(auth)
+                .environmentObject(theme)
+                .environmentObject(ui)
+                .tint(theme.accent)
                 .preferredColorScheme(scheme)
         }
     }

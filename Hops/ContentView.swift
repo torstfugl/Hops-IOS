@@ -1,5 +1,11 @@
 import SwiftUI
 
+/// Screen-wide UI state: while the search field is in use, the tab bar and the player get
+/// out of the way (as in Apple Music).
+final class UIState: ObservableObject {
+    @Published var searching = false
+}
+
 enum AppTab: CaseIterable {
     case home, search, library, settings
 
@@ -27,6 +33,8 @@ enum AppTab: CaseIterable {
 struct ContentView: View {
     @EnvironmentObject var player: PlayerService
     @EnvironmentObject var auth: AuthService
+    @EnvironmentObject var theme: Theme
+    @EnvironmentObject var ui: UIState
     @State private var tab: AppTab = .home
 
     var body: some View {
@@ -36,13 +44,18 @@ struct ContentView: View {
             layer(.library) { LibraryView() }
             layer(.settings) { SettingsView() }
         }
-        .animation(.easeInOut(duration: 0.25), value: tab)
+        .animation(.easeInOut(duration: 0.32), value: tab)
+        .task(id: player.current?.thumbnail) { await theme.follow(player.current?.thumbnail) }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
-                MiniPlayer()
-                TabBar(selection: $tab)
+            if !ui.searching {
+                VStack(spacing: 0) {
+                    MiniPlayer()
+                    TabBar(selection: $tab)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .animation(.easeInOut(duration: 0.28), value: ui.searching)
         .sheet(isPresented: $player.showNowPlaying) {
             NowPlayingView().environmentObject(player)
         }
@@ -54,6 +67,7 @@ struct ContentView: View {
     private func layer<Content: View>(_ t: AppTab, @ViewBuilder _ content: () -> Content) -> some View {
         content()
             .opacity(tab == t ? 1 : 0)
+            .scaleEffect(tab == t ? 1 : 0.985)
             .allowsHitTesting(tab == t)
             .accessibilityHidden(tab != t)
     }
@@ -222,27 +236,55 @@ struct ShelfView: View {
     }
 }
 
+/// A floating pill: the cover (with the song's progress as a ring around it), the title,
+/// play/pause and next.
 struct MiniPlayer: View {
     @EnvironmentObject var player: PlayerService
 
     var body: some View {
         if player.current != nil {
-            HStack(spacing: 12) {
-                Artwork(url: player.current?.thumbnail).frame(width: 40, height: 40).clipShape(RoundedRectangle(cornerRadius: 5))
+            HStack(spacing: 10) {
+                ZStack {
+                    Artwork(url: player.current?.thumbnail).frame(width: 40, height: 40).clipShape(Circle())
+                    ProgressRing(clock: player.clock, duration: player.duration).frame(width: 46, height: 46)
+                }
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(player.current?.title ?? "").lineLimit(1).font(.subheadline.weight(.medium))
+                    Text(player.current?.title ?? "").lineLimit(1).font(.subheadline.weight(.semibold))
                     Text(player.current?.artist ?? "").lineLimit(1).font(.caption).foregroundStyle(.secondary)
                 }
-                Spacer()
+                Spacer(minLength: 4)
                 if player.isLoading { ProgressView() }
-                Button { player.togglePlay() } label: { Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.title3) }
-                Button { player.next() } label: { Image(systemName: "forward.fill").font(.title3) }
+                Button { player.togglePlay() } label: {
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.title3).frame(width: 34, height: 34)
+                }
+                Button { player.next() } label: {
+                    Image(systemName: "forward.fill").font(.title3).frame(width: 34, height: 34)
+                }
             }
             .buttonStyle(.plain)
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            .background(.regularMaterial)
-            .contentShape(Rectangle())
+            .padding(.leading, 8).padding(.trailing, 14).padding(.vertical, 7)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().stroke(Color.white.opacity(0.1)))
+            .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
+            .padding(.horizontal, 12).padding(.bottom, 8)
+            .contentShape(Capsule())
             .onTapGesture { player.showNowPlaying = true }
+        }
+    }
+}
+
+/// How far into the song it is, as a ring in the accent colour.
+private struct ProgressRing: View {
+    @ObservedObject var clock: PlaybackClock
+    let duration: Double
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(Color.white.opacity(0.15), lineWidth: 2.5)
+            Circle()
+                .trim(from: 0, to: min(1, max(0, clock.position / max(duration, 1))))
+                .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                .rotationEffect(.degrees(-90))
         }
     }
 }
@@ -266,4 +308,23 @@ func formatTime(_ seconds: Double) -> String {
     guard seconds.isFinite, seconds >= 0 else { return "0:00" }
     let s = Int(seconds)
     return String(format: "%d:%02d", s / 60, s % 60)
+}
+
+
+/// Fades (and eases up) a view in as it first appears: content that loads in, or scrolls
+/// into view, arrives softly instead of popping.
+struct FadeIn: ViewModifier {
+    var delay: Double = 0
+    @State private var shown = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(shown ? 1 : 0)
+            .offset(y: shown ? 0 : 10)
+            .onAppear { withAnimation(.easeOut(duration: 0.45).delay(delay)) { shown = true } }
+    }
+}
+
+extension View {
+    func fadeIn(delay: Double = 0) -> some View { modifier(FadeIn(delay: delay)) }
 }

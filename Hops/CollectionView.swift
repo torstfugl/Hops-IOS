@@ -38,12 +38,14 @@ struct CollectionView: View {
                     }
                 }
                 .listStyle(.plain)
+                .scrollContentBackground(.hidden)
             } else if let error {
                 ErrorView(message: error) { Task { await load() } }
             } else {
                 ProgressView()
             }
         }
+        .background(AmbientTint())
         .navigationBarTitleDisplayMode(.inline)
         .task { if collection == nil { await load() } }
     }

@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject var player: PlayerService
     @EnvironmentObject var auth: AuthService
+    @EnvironmentObject var theme: Theme
     @AppStorage("appearance") private var appearance = "dark"
     @AppStorage("autoplay") private var autoplay = true
     @State private var confirmSignOut = false
@@ -12,15 +13,34 @@ struct SettingsView: View {
             Form {
                 Section("Account") {
                     if auth.signedIn {
-                        Label("Signed in to YouTube Music", systemImage: "checkmark.circle.fill").foregroundColor(.green)
+                        Label("Signed in to YouTube Music", systemImage: "checkmark.circle.fill")
                         if auth.expired {
                             Button("Sign in again") { auth.showSignIn = true }
                         }
-                        Button("Sign out", role: .destructive) { confirmSignOut = true }
+                        Button("Sign out") { confirmSignOut = true }
                     } else {
                         Button { auth.showSignIn = true } label: { Label("Sign in with Google", systemImage: "person.crop.circle") }
                         Text("Your library, liked songs and personalised Home.").font(.footnote).foregroundColor(.secondary)
                     }
+                }
+
+                Section("Accent colour") {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 5), spacing: 14) {
+                        ForEach(AccentChoice.allCases.filter { $0 != .custom }) { choice in
+                            Button { theme.choice = choice } label: {
+                                VStack(spacing: 5) {
+                                    swatch(choice)
+                                        .frame(width: 34, height: 34)
+                                        .overlay(Circle().stroke(Color.white, lineWidth: theme.choice == choice ? 3 : 0).padding(-3))
+                                    Text(choice.title).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 6)
+                    ColorPicker("Custom colour", selection: $theme.custom, supportsOpacity: false)
                 }
 
                 Section("Appearance") {
@@ -56,10 +76,20 @@ struct SettingsView: View {
                         .font(.footnote).foregroundColor(.secondary)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(AmbientTint())
             .navigationTitle("Settings")
             .confirmationDialog("Sign out of YouTube Music?", isPresented: $confirmSignOut, titleVisibility: .visible) {
                 Button("Sign out", role: .destructive) { auth.signOut() }
             }
+        }
+    }
+
+    @ViewBuilder private func swatch(_ choice: AccentChoice) -> some View {
+        if let c = choice.preset {
+            Circle().fill(c)
+        } else {
+            Circle().fill(AngularGradient(colors: [.red, .orange, .yellow, .green, .teal, .blue, .purple, .red], center: .center))
         }
     }
 }

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SearchView: View {
     @EnvironmentObject var player: PlayerService
+    @EnvironmentObject var ui: UIState
     @State private var text = ""
     @State private var submitted = ""
     @State private var filter: SearchFilter = .all
@@ -19,12 +20,15 @@ struct SearchView: View {
                 if !submitted.isEmpty && !focused { filterChips }
                 content
             }
+            .background(AmbientTint())
             .navigationTitle("Search")
             .navigationDestination(for: Route.self) { RouteView(route: $0) }
             .task(id: text) { await loadSuggestions() }
             .onChange(of: focused) { isFocused in
+                ui.searching = isFocused
                 if isFocused { Task { await loadSuggestions() } }
             }
+            .onDisappear { ui.searching = false }
         }
     }
 
@@ -116,6 +120,7 @@ struct SearchView: View {
             }
         }
         .listStyle(.plain)
+        .scrollContentBackground(.hidden)
     }
 
     private var results: some View {
@@ -138,6 +143,7 @@ struct SearchView: View {
             }
         }
         .listStyle(.plain)
+        .scrollContentBackground(.hidden)
     }
 
     // MARK: Actions
