@@ -4,6 +4,7 @@ struct SettingsView: View {
     @EnvironmentObject var player: PlayerService
     @EnvironmentObject var auth: AuthService
     @EnvironmentObject var theme: Theme
+    @Environment(\.toasts) private var toasts
     @AppStorage("appearance") private var appearance = "dark"
     @AppStorage("autoplay") private var autoplay = true
     @AppStorage("audioMode") private var audioMode = "pause"
@@ -87,11 +88,17 @@ struct SettingsView: View {
                 Section("Privacy") {
                     Button("Clear recently played") { confirmClearRecent = true }
                         .confirmationDialog("Clear recently played?", isPresented: $confirmClearRecent, titleVisibility: .visible) {
-                            Button("Clear recently played", role: .destructive) { player.clearRecent() }
+                            Button("Clear recently played", role: .destructive) {
+                                player.clearRecent()
+                                toasts?.show("Recently played cleared", icon: "trash")
+                            }
                         } message: {
                             Text("The songs under Library › Recently played are removed from this iPhone.")
                         }
-                    Button("Clear search history") { UserDefaults.standard.removeObject(forKey: "recentSearches") }
+                    Button("Clear search history") {
+                        UserDefaults.standard.removeObject(forKey: "recentSearches")
+                        toasts?.show("Search history cleared", icon: "trash")
+                    }
                 }
 
                 Section("Lyrics") {

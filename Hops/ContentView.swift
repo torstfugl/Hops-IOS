@@ -92,6 +92,8 @@ struct ContentView: View {
         .onPreferenceChange(BottomBarHeightKey.self) { height in
             DispatchQueue.main.async { ui.bottomInset = height }
         }
+        // Above the bars, by the height they report.
+        .overlay(alignment: .bottom) { ToastOverlay() }
         .animation(.easeInOut(duration: 0.28), value: ui.searching)
         .sheet(isPresented: $player.showNowPlaying) {
             NowPlayingView()
@@ -231,12 +233,15 @@ struct CardRow: View {
 struct CardView: View {
     let card: Card
     @EnvironmentObject var player: PlayerService
+    @Environment(\.toasts) private var toasts
     private let side: CGFloat = 150
 
     var body: some View {
         switch card.kind {
         case .song(let track):
-            Button { player.play(track, in: [track]) } label: { label }.buttonStyle(PressableStyle())
+            Button { player.play(track, in: [track]) } label: { label }
+                .buttonStyle(PressableStyle())
+                .songMenu(track, player: player, toasts: toasts)
         case .route(let route):
             NavigationLink(value: route) { label }.buttonStyle(PressableStyle())
         }
@@ -257,6 +262,7 @@ struct CardView: View {
 struct ShelfView: View {
     let shelf: Shelf
     @EnvironmentObject var player: PlayerService
+    @Environment(\.toasts) private var toasts
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -281,6 +287,7 @@ struct ShelfView: View {
                                         TrackRow(track: track, highlighted: player.current?.id == track.id)
                                     }
                                     .buttonStyle(PressableStyle(scale: 0.98))
+                                    .songMenu(track, player: player, toasts: toasts)
                                 }
                             }
                             .frame(width: UIScreen.main.bounds.width - 64)

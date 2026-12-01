@@ -3,6 +3,7 @@ import SwiftUI
 struct HomeView: View {
     @EnvironmentObject var auth: AuthService
     @EnvironmentObject var theme: Theme
+    @Environment(\.toasts) private var toasts
 
     private struct Cached {
         var page: HomePage
@@ -50,7 +51,7 @@ struct HomeView: View {
             .bottomBarInset()
             .background(AmbientTint(tab: .home))
             .navigationTitle("Home")
-            .refreshable { await fetch(selected, params(for: selected)) }
+            .refreshable { await refresh() }
             .task(id: auth.epoch) { await reload() }
             .navigationDestination(for: Route.self) { RouteView(route: $0) }
         }
@@ -122,10 +123,23 @@ struct HomeView: View {
         }
     }
 
+    /// Pull to refresh. A failure while a page is on screen would otherwise go unnoticed
+    /// (the error view only replaces an empty page): it is said in a toast.
+    private func refresh() async {
+        let hadPage = shown != nil
+        let ok = await fetch(selected, params(for: selected))
+        if !ok && hadPage {
+            Haptics.failure()
+            toasts?.show("Couldn't refresh Home", icon: "exclamationmark.triangle.fill")
+        }
+    }
+
     /// Load a chip's page ("" is the plain feed). `retries`: how many times to try again,
-    /// placeholders still showing, before an error is shown.
-    private func fetch(_ key: String, _ params: String?, retries: Int = 0) async {
-        guard !inFlight.contains(key) else { return }
+    /// placeholders still showing, before an error is shown. False only when the fetch
+    /// failed (not when it was cancelled, superseded or already running).
+    @discardableResult
+    private func fetch(_ key: String, _ params: String?, retries: Int = 0) async -> Bool {
+        guard !inFlight.contains(key) else { return true }
         let gen = generation
         inFlight.insert(key)
         defer { if gen == generation { inFlight.remove(key) } }
@@ -133,23 +147,23 @@ struct HomeView: View {
         while true {
             do {
                 let page = try await YTMClient.shared.home(params: params)
-                guard gen == generation else { return }
+                guard gen == generation else { return true }
                 cache[key] = Cached(page: page, at: Date())
                 if key.isEmpty && !page.chips.isEmpty { chips = page.chips }
                 if selected == key { withAnimation(.easeOut(duration: 0.3)) { shown = page }; error = nil }
-                return
+                return true
             } catch {
                 // Cancelled (a reload replaced this one): not a failure, show nothing.
-                guard gen == generation, !isCancellation(error) else { return }
+                guard gen == generation, !isCancellation(error) else { return true }
                 // Only a network failure that tends to pass is worth another try (not a timeout).
                 if retriesLeft > 0, isTransient(error) {
                     retriesLeft -= 1
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
-                    if Task.isCancelled || gen != generation { return }
+                    if Task.isCancelled || gen != generation { return true }
                     continue
                 }
                 if selected == key && shown == nil { self.error = friendlyMessage(error) }
-                return
+                return false
             }
         }
     }

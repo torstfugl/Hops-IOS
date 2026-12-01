@@ -3,6 +3,7 @@ import SwiftUI
 struct ArtistView: View {
     let id: String
     @EnvironmentObject var player: PlayerService
+    @Environment(\.toasts) private var toasts
     @State private var page: ArtistPage?
     @State private var error: String?
     /// A pull to refresh that failed: said in a banner, the page already shown stays.
@@ -76,6 +77,7 @@ struct ArtistView: View {
                     TrackRow(track: t, highlighted: player.current?.id == t.id).padding(.horizontal, 16)
                 }
                 .buttonStyle(PressableStyle(scale: 0.98))
+                .songMenu(t, player: player, toasts: toasts)
             }
         }
     }

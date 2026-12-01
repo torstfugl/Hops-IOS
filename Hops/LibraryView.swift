@@ -3,6 +3,7 @@ import SwiftUI
 struct LibraryView: View {
     @EnvironmentObject var player: PlayerService
     @EnvironmentObject var auth: AuthService
+    @Environment(\.toasts) private var toasts
     @State private var confirmSignOut = false
     @State private var confirmClearRecent = false
 
@@ -49,6 +50,7 @@ struct LibraryView: View {
                                 TrackRow(track: track, highlighted: player.current?.id == track.id)
                             }
                             .buttonStyle(.plain)
+                            .songRowActions(track, player: player, toasts: toasts)
                         }
                     } header: {
                         HStack {
@@ -72,7 +74,10 @@ struct LibraryView: View {
             .navigationDestination(for: Route.self) { RouteView(route: $0) }
             // On the list, not on the buttons: their rows are rebuilt as Recently played changes.
             .confirmationDialog("Clear recently played?", isPresented: $confirmClearRecent, titleVisibility: .visible) {
-                Button("Clear recently played", role: .destructive) { player.clearRecent() }
+                Button("Clear recently played", role: .destructive) {
+                    player.clearRecent()
+                    toasts?.show("Recently played cleared", icon: "trash")
+                }
             } message: {
                 Text("The songs under Recently played are removed from this iPhone.")
             }

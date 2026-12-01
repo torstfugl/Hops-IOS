@@ -151,7 +151,9 @@ struct NowPlayingView: View {
                             Label("Autoplay: similar songs", systemImage: "sparkles")
                                 .font(.caption.weight(.semibold)).foregroundColor(.white.opacity(0.55)).padding(.top, 6)
                         }
-                        Button { player.jump(to: i) } label: { TrackRow(track: track) }.buttonStyle(.plain)
+                        Button { player.jump(to: i) } label: { TrackRow(track: track) }
+                            .buttonStyle(.plain)
+                            .songMenu(track, in: .queue(index: i), player: player, toasts: nil)
                     }
                     .listRowBackground(Color.clear)
                 }

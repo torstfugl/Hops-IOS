@@ -4,6 +4,7 @@ struct SearchView: View {
     @EnvironmentObject var player: PlayerService
     @EnvironmentObject var ui: UIState
     @EnvironmentObject var theme: Theme
+    @Environment(\.toasts) private var toasts
     @State private var text = ""
     @State private var submitted = ""
     @State private var filter: SearchFilter = .all
@@ -138,7 +139,12 @@ struct SearchView: View {
                         HStack {
                             Text("Recent")
                             Spacer()
-                            Button("Clear") { recents = []; Self.saveRecents([]) }.font(.caption)
+                            Button("Clear") {
+                                recents = []
+                                Self.saveRecents([])
+                                toasts?.show("Search history cleared", icon: "trash")
+                            }
+                            .font(.caption)
                         }
                     }
                 }
@@ -162,10 +168,7 @@ struct SearchView: View {
                 case .track(let t):
                     Button { player.play(t, in: songs) } label: { TrackRow(track: t, highlighted: player.current?.id == t.id) }
                         .buttonStyle(.plain)
-                        .contextMenu {
-                            Button { player.playNext(t) } label: { Label("Play next", systemImage: "text.insert") }
-                            Button { player.addToQueue(t) } label: { Label("Add to queue", systemImage: "text.append") }
-                        }
+                        .songRowActions(t, player: player, toasts: toasts)
                 case .card(let c):
                     if case .route(let r) = c.kind {
                         NavigationLink(value: r) { CardRow(card: c) }

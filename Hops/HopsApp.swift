@@ -6,6 +6,7 @@ struct HopsApp: App {
     @StateObject private var auth = AuthService()
     @StateObject private var theme = Theme()
     @StateObject private var ui = UIState()
+    @StateObject private var toasts = ToastCenter()
     @AppStorage("appearance") private var appearance = "dark"
     @AppStorage("perfOverlay") private var perfOverlay = false
 
@@ -29,6 +30,8 @@ struct HopsApp: App {
                 .environmentObject(auth)
                 .environmentObject(theme)
                 .environmentObject(ui)
+                .environmentObject(toasts)
+                .environment(\.toasts, toasts)
                 .tint(theme.accent)
                 .accentColor(theme.accent)
                 .toggleStyle(AccentToggleStyle())

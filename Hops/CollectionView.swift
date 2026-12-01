@@ -7,6 +7,7 @@ struct CollectionView: View {
     let fixedTitle: String?
     let loader: () async throws -> MusicCollection
     @EnvironmentObject var player: PlayerService
+    @Environment(\.toasts) private var toasts
     @State private var collection: MusicCollection?
     @State private var error: String?
     /// A pull to refresh that failed: said in a banner, the songs already shown stay.
@@ -39,10 +40,7 @@ struct CollectionView: View {
                             TrackRow(track: t, highlighted: player.current?.id == t.id, number: isAlbum ? i + 1 : nil)
                         }
                         .buttonStyle(.plain)
-                        .contextMenu {
-                            Button { player.playNext(t) } label: { Label("Play next", systemImage: "text.insert") }
-                            Button { player.addToQueue(t) } label: { Label("Add to queue", systemImage: "text.append") }
-                        }
+                        .songRowActions(t, player: player, toasts: toasts)
                     }
                     if c.tracks.isEmpty {
                         EmptyStateView(icon: "music.note", title: "No songs here yet", message: emptyHint)
