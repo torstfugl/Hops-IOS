@@ -41,7 +41,7 @@ final class PerfOverlayController: NSObject {
         PerfOverlay.enabled = true
 
         let w = UIWindow(windowScene: scene)
-        w.windowLevel = .alert + 1
+        w.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.alert.rawValue + 1)
         w.isUserInteractionEnabled = false
         w.backgroundColor = .clear
         let vc = UIViewController()

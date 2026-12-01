@@ -561,7 +561,7 @@ final class PlayerService: ObservableObject {
 
     /// How far the item has loaded, in seconds into the song.
     private static func bufferedEnd(_ item: AVPlayerItem) -> Double {
-        item.loadedTimeRanges.map { CMTimeRangeGetEnd($0.timeRangeValue).seconds }.filter(\.isFinite).max() ?? 0
+        item.loadedTimeRanges.map { $0.timeRangeValue.end.seconds }.filter(\.isFinite).max() ?? 0
     }
 
     /// Between songs nothing plays while the next one is fetched, and iOS suspends a
