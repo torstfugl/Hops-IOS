@@ -44,10 +44,10 @@ func isCancellation(_ error: Error) -> Bool {
 }
 
 /// A network failure that tends to pass in a moment (right after launch, a VPN coming up,
-/// a Wi-Fi to cellular handover), worth trying again.
+/// a Wi-Fi to cellular handover), worth trying again. Not a timeout: that has waited already.
 func isTransient(_ error: Error) -> Bool {
     guard let code = (error as? URLError)?.code else { return false }
-    let passing: [URLError.Code] = [.notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .timedOut]
+    let passing: [URLError.Code] = [.notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed]
     return passing.contains(code)
 }
 

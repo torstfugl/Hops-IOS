@@ -28,7 +28,7 @@ actor YTMClient {
         c.timeoutIntervalForRequest = 20
         // Right after launch the network may not be up yet: wait for it rather than fail.
         c.waitsForConnectivity = true
-        c.timeoutIntervalForResource = 45
+        c.timeoutIntervalForResource = 30
         http = URLSession(configuration: c)
     }
 

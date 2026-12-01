@@ -57,7 +57,7 @@ struct LyricsView: View {
             // A song played from a card has no length until its stream is resolved; asking
             // without one finds nothing on LRCLib and would remember the song as having none.
             let length = t.duration ?? player.duration
-            guard length > 0 else { model.waitForDuration(); return }
+            guard length > 0 else { await model.waitForDuration(); return }
             await model.load(t, duration: length)
         }
     }
