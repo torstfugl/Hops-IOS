@@ -156,7 +156,7 @@ private struct SyncedLyricsTimeline: View {
                         Color.clear.frame(height: 40)
                         ForEach(Array(lyrics.lines.enumerated()), id: \.offset) { i, line in
                             LyricLineView(line: line, index: i, state: LyricLineState(index: i, active: active),
-                                          ms: i == active ? ms : 0, reduceMotion: reduceMotion)
+                                          ms: (i == active && !line.parts.isEmpty) ? ms : 0, reduceMotion: reduceMotion)
                                 .equatable()
                                 .id(i)
                                 .onTapGesture { seek(to: line) }
@@ -207,7 +207,7 @@ private struct LyricLineView: View, Equatable {
     let ms: Int
     let reduceMotion: Bool
 
-    static func == (a: LyricLineView, b: LyricLineView) -> Bool {
+    nonisolated static func == (a: LyricLineView, b: LyricLineView) -> Bool {
         a.index == b.index && a.state == b.state && a.ms == b.ms && a.reduceMotion == b.reduceMotion
             && a.line.start == b.line.start && a.line.text == b.line.text && a.line.parts.count == b.line.parts.count
     }

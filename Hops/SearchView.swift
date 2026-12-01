@@ -170,7 +170,7 @@ struct SearchView: View {
             Button { text = s; submit(s) } label: {
                 Label(s, systemImage: "magnifyingglass")
                     .foregroundStyle(.primary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
@@ -184,6 +184,7 @@ struct SearchView: View {
             .accessibilityLabel("Edit “\(s)”")
             .accessibilityHint("Puts the suggestion in the search field")
         }
+        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 8))
     }
 
     private var results: some View {

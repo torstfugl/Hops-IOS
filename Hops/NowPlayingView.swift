@@ -19,6 +19,7 @@ struct NowPlayingView: View {
     @EnvironmentObject var player: PlayerService
     @EnvironmentObject var theme: Theme
     @AppStorage("autoHideControls") private var autoHide = true
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @AppStorage("ambientLight") private var ambientLight = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pane: NowPlayingPane = .art
@@ -84,7 +85,7 @@ struct NowPlayingView: View {
     private func poke() {
         hideTask?.cancel()
         withAnimation(.easeInOut(duration: 0.25)) { controlsVisible = true }
-        guard autoHide, pane == .lyrics, player.isPlaying else { return }
+        guard autoHide, !voiceOver, pane == .lyrics, player.isPlaying else { return }
         hideTask = Task {
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             if !Task.isCancelled { withAnimation(.easeInOut(duration: 0.4)) { controlsVisible = false } }
@@ -311,7 +312,7 @@ private struct ProgressSection: View {
         .accessibilityValue("\(formatTime(shown)) of \(formatTime(duration))")
         .accessibilityAdjustableAction { direction in
             switch direction {
-            case .increment: seek(min(max(duration, 0), clock.position + 10))
+            case .increment: if duration > 0 { seek(min(duration, clock.position + 10)) }
             case .decrement: seek(max(0, clock.position - 10))
             default: break
             }
