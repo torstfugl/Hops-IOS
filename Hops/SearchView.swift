@@ -21,7 +21,6 @@ struct SearchView: View {
             }
             .navigationTitle("Search")
             .navigationDestination(for: Route.self) { RouteView(route: $0) }
-            .safeAreaInset(edge: .bottom) { MiniPlayer() }
             .task(id: text) { await loadSuggestions() }
             .onChange(of: focused) { isFocused in
                 if isFocused { Task { await loadSuggestions() } }

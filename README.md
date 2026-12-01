@@ -4,8 +4,8 @@ A personal-use iPhone/iPad port of Hops: search YouTube Music and play songs, wi
 **background playback**, lock-screen / Control Center controls, headphone buttons,
 interruption handling (calls, Siri) and autoplay of related songs.
 
-Three tabs: **Home** (YouTube Music's home feed with mood chips), **Search** (recent
-searches, live suggestions, All / Songs / Albums / Artists / Playlists), and **Library**
+Four tabs that cross-fade: **Home** (YouTube Music's home feed with mood chips), **Search** (recent
+searches, live suggestions, All / Songs / Albums / Artists / Playlists), **Library**
 (sign in with Google for your liked songs, playlists, albums, artists, history and
 personalised Home; recently played works signed out). Albums,
 playlists and artists open as pages with a back button, Play and Shuffle.
@@ -13,7 +13,7 @@ playlists and artists open as pages with a back button, Play and Shuffle.
 It is a native SwiftUI app. It talks to YouTube Music the same way the desktop app does
 (search and radio through the web client, the visionOS player client for plain AAC stream URLs, so no yt-dlp, Node or signature solving is needed).
 
-Planned next: lyrics, downloads, crossfade.
+Planned next: downloads, crossfade, and the Better Lyrics API as another lyrics source (it needs a Cloudflare Turnstile check).
 Not planned: jam, scrobbling, equalizer.
 
 ## Building without a Mac
@@ -64,3 +64,9 @@ on music.youtube.com, the youtube.com cookies are read, checked, and saved in th
 Keychain; the web view keeps nothing. Requests are signed with `SAPISIDHASH` the way the
 website does, and the cookies Google rotates are saved as they arrive so the session stays
 valid. If Google shows "this browser may not be secure", tell me, since that needs a different route.
+
+## Lyrics
+
+Now Playing has a lyrics button. Word-by-word lyrics come from Unison, line-synced from
+LRCLib, with YouTube Music's own plain lyrics as a fallback; the line being sung is
+highlighted word by word where the source times its words, and tapping a line seeks to it.

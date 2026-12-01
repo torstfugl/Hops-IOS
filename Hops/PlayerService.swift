@@ -3,6 +3,12 @@ import Combine
 import MediaPlayer
 import UIKit
 
+/// The play position, kept apart from `PlayerService` so that only the views that show it
+/// (the seek bar) redraw as it moves, not every screen that watches the player.
+final class PlaybackClock: ObservableObject {
+    @Published var position: Double = 0
+}
+
 /// Queue and playback. Audio keeps going with the screen locked or the app in the
 /// background (UIBackgroundModes `audio` plus an `.playback` audio session), and the
 /// lock screen / Control Center / headphone buttons drive it through MPRemoteCommandCenter.
@@ -12,7 +18,8 @@ final class PlayerService: ObservableObject {
     @Published private(set) var index = 0
     @Published private(set) var isPlaying = false
     @Published private(set) var isLoading = false
-    @Published private(set) var position: Double = 0
+    private(set) var position: Double = 0
+    let clock = PlaybackClock()
     @Published private(set) var duration: Double = 0
     @Published var errorMessage: String?
     @Published var showNowPlaying = false
@@ -92,8 +99,18 @@ final class PlayerService: ObservableObject {
     func seek(to seconds: Double) {
         let t = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
         player.seek(to: t, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-            Task { @MainActor in self?.position = seconds; self?.updateNowPlayingTiming() }
+            Task { @MainActor in
+                self?.position = seconds
+                self?.clock.position = seconds
+                self?.updateNowPlayingTiming()
+            }
         }
+    }
+
+    /// The exact position right now, for the lyrics to follow word by word.
+    func now() -> Double {
+        let t = player.currentTime().seconds
+        return t.isFinite ? t : position
     }
 
     func cycleRepeat() {
@@ -109,6 +126,7 @@ final class PlayerService: ObservableObject {
         isLoading = true
         errorMessage = nil
         position = 0
+        clock.position = 0
         duration = queue[i].duration ?? 0
         player.pause()
         player.replaceCurrentItem(with: nil)
@@ -231,7 +249,7 @@ final class PlayerService: ObservableObject {
             start(index: index + 1)
         } else if repeatMode == .all {
             start(index: 0)
-        } else if let last = current {
+        } else if Self.autoplay, let last = current {
             // End of the queue: keep going with songs like the last one.
             Task { [weak self] in
                 guard let self else { return }
@@ -239,8 +257,14 @@ final class PlayerService: ObservableObject {
                 if self.queue.indices.contains(self.index + 1) { self.start(index: self.index + 1) }
                 else { self.pause(); self.seek(to: 0) }
             }
+        } else {
+            pause()
+            seek(to: 0)
         }
     }
+
+    /// Settings › Playback › Autoplay (on by default).
+    private static var autoplay: Bool { UserDefaults.standard.object(forKey: "autoplay") as? Bool ?? true }
 
     // MARK: Recently played
 
@@ -266,7 +290,7 @@ final class PlayerService: ObservableObject {
     // MARK: Radio (autoplay)
 
     private func topUpRadioIfNeeded() {
-        guard let track = current, queue.count - index <= 2 else { return }
+        guard Self.autoplay, let track = current, queue.count - index <= 2 else { return }
         Task { await appendRadio(after: track) }
     }
 
@@ -292,10 +316,11 @@ final class PlayerService: ObservableObject {
             }
             .store(in: &statusObservers)
 
-        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] time in
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] time in
             Task { @MainActor in
                 guard let self, time.seconds.isFinite else { return }
                 self.position = time.seconds
+                self.clock.position = time.seconds
             }
         }
     }

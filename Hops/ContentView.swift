@@ -1,19 +1,47 @@
 import SwiftUI
 
-/// Three tabs. The mini player sits above the tab bar on every page, and any album,
-/// playlist or artist opens as a page with a back button.
+enum AppTab: CaseIterable {
+    case home, search, library, settings
+
+    var title: String {
+        switch self {
+        case .home: return "Home"
+        case .search: return "Search"
+        case .library: return "Library"
+        case .settings: return "Settings"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .home: return "house.fill"
+        case .search: return "magnifyingglass"
+        case .library: return "music.note.list"
+        case .settings: return "gearshape.fill"
+        }
+    }
+}
+
+/// Four tabs that cross-fade into each other. The mini player sits above the tab bar on
+/// every page, and any album, playlist or artist opens as a page with a back button.
 struct ContentView: View {
     @EnvironmentObject var player: PlayerService
     @EnvironmentObject var auth: AuthService
+    @State private var tab: AppTab = .home
 
     var body: some View {
-        TabView {
-            HomeView()
-                .tabItem { Label("Home", systemImage: "house.fill") }
-            SearchView()
-                .tabItem { Label("Search", systemImage: "magnifyingglass") }
-            LibraryView()
-                .tabItem { Label("Library", systemImage: "music.note.list") }
+        ZStack {
+            layer(.home) { HomeView() }
+            layer(.search) { SearchView() }
+            layer(.library) { LibraryView() }
+            layer(.settings) { SettingsView() }
+        }
+        .animation(.easeInOut(duration: 0.25), value: tab)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                MiniPlayer()
+                TabBar(selection: $tab)
+            }
         }
         .sheet(isPresented: $player.showNowPlaying) {
             NowPlayingView().environmentObject(player)
@@ -21,6 +49,36 @@ struct ContentView: View {
         .sheet(isPresented: $auth.showSignIn) {
             SignInView().environmentObject(auth)
         }
+    }
+
+    private func layer<Content: View>(_ t: AppTab, @ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .opacity(tab == t ? 1 : 0)
+            .allowsHitTesting(tab == t)
+            .accessibilityHidden(tab != t)
+    }
+}
+
+struct TabBar: View {
+    @Binding var selection: AppTab
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(AppTab.allCases, id: \.self) { t in
+                Button { selection = t } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: t.icon).font(.system(size: 20))
+                        Text(t.title).font(.caption2)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .foregroundColor(selection == t ? .accentColor : .secondary)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.top, 8).padding(.bottom, 4)
+        .background(.bar, ignoresSafeAreaEdges: .bottom)
     }
 }
 
@@ -43,9 +101,9 @@ struct RouteView: View {
 struct Artwork: View {
     let url: URL?
     var body: some View {
-        AsyncImage(url: url) { phase in
+        AsyncImage(url: url, transaction: Transaction(animation: .easeIn(duration: 0.25))) { phase in
             switch phase {
-            case .success(let image): image.resizable().aspectRatio(contentMode: .fill)
+            case .success(let image): image.resizable().aspectRatio(contentMode: .fill).transition(.opacity)
             default: Rectangle().fill(.quaternary).overlay(Image(systemName: "music.note").foregroundStyle(.secondary))
             }
         }

@@ -39,12 +39,13 @@ struct HomeView: View {
                     }
                 }
                 .padding(.vertical, 8)
+                .animation(.easeInOut(duration: 0.25), value: waiting)
+                .animation(.easeInOut(duration: 0.25), value: selected)
             }
             .navigationTitle("Home")
             .refreshable { await fetch(selected, params(for: selected)) }
             .task(id: auth.epoch) { await reload() }
             .navigationDestination(for: Route.self) { RouteView(route: $0) }
-            .safeAreaInset(edge: .bottom) { MiniPlayer() }
         }
     }
 
@@ -91,7 +92,7 @@ struct HomeView: View {
         selected = key
         error = nil
         if let c = cache[key] {
-            shown = c.page
+            withAnimation(.easeInOut(duration: 0.22)) { shown = c.page }
             // Quietly refresh a page that has gone stale.
             if Date().timeIntervalSince(c.at) > 600 { Task { await fetch(key, params(for: key)) } }
             return
@@ -117,7 +118,7 @@ struct HomeView: View {
             let page = try await YTMClient.shared.home(params: params)
             cache[key] = Cached(page: page, at: Date())
             if key.isEmpty && !page.chips.isEmpty { chips = page.chips }
-            if selected == key { shown = page; error = nil }
+            if selected == key { withAnimation(.easeOut(duration: 0.3)) { shown = page }; error = nil }
         } catch {
             if selected == key && shown == nil { self.error = error.localizedDescription }
         }

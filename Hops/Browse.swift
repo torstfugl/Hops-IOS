@@ -317,3 +317,19 @@ extension YTMClient {
         return page
     }
 }
+
+extension YTMClient {
+    /// YouTube Music's own Lyrics tab, as plain text. Nil when the song has none.
+    func youtubeLyrics(_ videoId: String) async throws -> String? {
+        let watch = try await webCall("next", ["videoId": videoId])
+        let tabs = watch["contents"]["singleColumnMusicWatchNextResultsRenderer"]["tabbedRenderer"]["watchNextTabbedResultsRenderer"]["tabs"].array
+        let ids = tabs.compactMap { $0["tabRenderer"]["endpoint"]["browseEndpoint"]["browseId"].string }
+        guard let id = ids.first(where: { $0.hasPrefix("MPLY") }) else { return nil }
+        let page = try await webCall("browse", ["browseId": id])
+        let text = page["contents"]["sectionListRenderer"]["contents"].array
+            .flatMap { $0["musicDescriptionShelfRenderer"]["description"]["runs"].array }
+            .compactMap { $0["text"].string }
+            .joined()
+        return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
+    }
+}

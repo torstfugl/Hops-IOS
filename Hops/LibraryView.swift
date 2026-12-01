@@ -59,7 +59,6 @@ struct LibraryView: View {
             }
             .navigationTitle("Library")
             .navigationDestination(for: Route.self) { RouteView(route: $0) }
-            .safeAreaInset(edge: .bottom) { MiniPlayer() }
         }
     }
 }
