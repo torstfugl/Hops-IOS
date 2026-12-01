@@ -297,6 +297,14 @@ enum ImageCache {
     private static func downsample(_ data: Data, maxPixel: CGFloat) -> UIImage? {
         let opts = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let src = CGImageSourceCreateWithData(data as CFData, opts) else { return nil }
+        // `maxPixel` is meant for the short side (thumbnails fill a square, cropping a wide
+        // cover), but the option limits the long one: scale it by the aspect ratio (at most 2).
+        var maxPixel = maxPixel
+        if let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+           let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
+           let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue, w > 0, h > 0 {
+            maxPixel *= CGFloat(min(2, max(w, h) / min(w, h)))
+        }
         let o: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceShouldCacheImmediately: true,
