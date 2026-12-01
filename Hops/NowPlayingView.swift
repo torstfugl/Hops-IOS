@@ -308,6 +308,8 @@ struct NowPlayingView: View {
         HStack {
             paneButton("text.quote", .lyrics, label: "Lyrics")
             Spacer()
+            SleepTimerMenu()
+            Spacer()
             AirPlayButton().frame(width: 32, height: 32)
                 .accessibilityLabel("AirPlay")
                 .accessibilityHint("Chooses where the audio plays")

@@ -94,10 +94,26 @@ final class PlayerService: ObservableObject {
     /// constant here so `begin` needn't hop to the YTMClient actor on its way to playing.
     private static let playbackUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
 
+    /// The sleep timer's wall-clock deadline (time in the background counts), or nil.
+    @Published private(set) var sleepDeadline: Date?
+    /// The sleep timer pauses when the song playing ends, instead of going on to the next.
+    @Published private(set) var sleepAtEnd = false
+    private var sleepTask: Task<Void, Never>?
+    /// The player's volume before a sleep fade began: put back once it is over or cancelled.
+    private var sleepFadeVolume: Float?
+
+    /// The song and position restored from the last launch, not loaded yet: Play loads it
+    /// from there. Cleared by any `start`.
+    private var restored: (id: String, at: Double)?
+    private var saveTask: Task<Void, Never>?
+    private var positionSavedAt = Date.distantPast
+
     init() {
+        restoreSession()
         configureAudioSession()
         observePlayer()
         observeSystem()
+        observeSession()
         Self.installRemoteCommands(self)
     }
 
@@ -247,7 +263,10 @@ final class PlayerService: ObservableObject {
         if current != nil, player.currentItem == nil || player.currentItem?.status == .failed {
             // Still loading: it plays once ready. A failed item is loaded again instead of "played".
             if isLoading { setWantsPlayback(true); holdBackground(); return }
-            start(index: index)
+            // The song restored from the last launch goes on where it was left.
+            var from = 0.0
+            if let r = restored, r.id == current?.id { from = r.at }
+            start(index: index, from: from)
             return
         }
         // Play on a song that already reached its end plays it again (AVPlayer would do nothing).
@@ -281,6 +300,7 @@ final class PlayerService: ObservableObject {
         player.pause()
         releaseBackground()
         releaseDuckingSoon()
+        saveSession()
     }
 
     func next() {
@@ -302,6 +322,8 @@ final class PlayerService: ObservableObject {
         guard player.currentItem?.status == .readyToPlay, !itemPending else {
             if current != nil {
                 pendingSeek = max(0, seconds)
+                // The restored song, not loaded yet: Play loads it from here.
+                if let r = restored { restored = (id: r.id, at: max(0, seconds)) }
                 updateNowPlayingTiming()
             }
             return
@@ -330,9 +352,12 @@ final class PlayerService: ObservableObject {
     // MARK: Starting a song
 
     /// Load and play song `i`; with `play` false, load it ready for Play without playing.
-    private func start(index i: Int, play: Bool = true) {
+    /// `from` > 0 goes on from there (the song restored from the last launch), by the
+    /// pending-seek path `begin` already takes for a scrub made while a song loads.
+    private func start(index i: Int, play: Bool = true, from: Double = 0) {
         guard queue.indices.contains(i) else { return }
-        plog("start #\(i) \(queue[i].title) play \(play) cached \(cachedStream(queue[i].id) != nil)")
+        plog("start #\(i) \(queue[i].title) play \(play) cached \(cachedStream(queue[i].id) != nil)\(from > 0 && from.isFinite ? " from \(Int(from))s" : "")")
+        restored = nil
         update(\.index, i)
         loadTask?.cancel()
         setWantsPlayback(play)
@@ -346,6 +371,11 @@ final class PlayerService: ObservableObject {
         itemPending = true
         position = 0
         clock.position = 0
+        if from > 0, from.isFinite {
+            pendingSeek = from
+            position = from
+            clock.position = from
+        }
         update(\.duration, queue[i].duration ?? 0)
         player.pause()
         player.replaceCurrentItem(with: nil)
@@ -667,6 +697,13 @@ final class PlayerService: ObservableObject {
 
     private func advance(auto: Bool) {
         guard !queue.isEmpty else { return }
+        // Sleep timer "End of song": stop here. The next song is still made ready (not
+        // played), as for a song ending while music isn't wanted, so Play goes on from it.
+        if auto, sleepAtEnd {
+            sleepAtEnd = false
+            plog("sleep timer: song ended, pausing")
+            pause()
+        }
         // Next plays; a song ending on its own goes on only if music is still wanted (not
         // during a call, say): otherwise the next song is made ready, not played.
         let play = !auto || wantsPlayback
@@ -868,6 +905,214 @@ final class PlayerService: ObservableObject {
         prefetch = (id: id, task: task)
     }
 
+    // MARK: Session kept across launches
+
+    /// The queue as saved for the next launch (at most `maxSavedTracks` songs around the one
+    /// playing). `unshuffled` is the first order, cut to the saved songs, while shuffled.
+    private struct SavedSession: Codable {
+        var queue: [Track]
+        var index: Int
+        var position: Double
+        var shuffle: Bool
+        var unshuffled: [Track]?
+        var repeatMode: Int
+        var radioStart: String?
+    }
+
+    private static let sessionKey = "savedSession"
+    /// The play position, saved apart (it changes often): `["id": video id, "t": seconds]`.
+    private static let sessionPositionKey = "savedSessionPosition"
+    private static let maxSavedTracks = 100
+
+    /// The last launch's queue, paused and not loaded: nothing plays or is fetched until Play
+    /// (`resume` then loads it from the saved position). Unreadable data is ignored.
+    private func restoreSession() {
+        let defaults = UserDefaults.standard
+        guard let data = defaults.data(forKey: Self.sessionKey),
+              let saved = try? JSONDecoder().decode(SavedSession.self, from: data),
+              saved.queue.indices.contains(saved.index) else { return }
+        let track = saved.queue[saved.index]
+        queue = saved.queue
+        index = saved.index
+        repeatMode = RepeatMode(rawValue: saved.repeatMode) ?? .off
+        shuffle = saved.shuffle
+        if saved.shuffle, let order = saved.unshuffled, !order.isEmpty {
+            unshuffled = order
+        } else {
+            unshuffled = nil
+        }
+        if let id = saved.radioStart, saved.queue.contains(where: { $0.id == id }) {
+            radioStart = id
+        }
+        var at = saved.position
+        if let entry = defaults.dictionary(forKey: Self.sessionPositionKey),
+           (entry["id"] as? String) == track.id,
+           let t = entry["t"] as? Double {
+            at = t
+        }
+        if !at.isFinite || at < 0 { at = 0 }
+        let length = track.duration ?? 0
+        // Not at (or past) the end: the song may have changed length since.
+        if length > 10 { at = min(at, length - 5) }
+        duration = length
+        position = at
+        clock.position = at
+        restored = (id: track.id, at: at)
+        plog("restored queue of \(saved.queue.count), #\(saved.index) \(track.title) at \(Int(at))s")
+    }
+
+    /// Saves on queue, song, shuffle and repeat changes (a second after the last one), on
+    /// pause, and when the app goes to the background; the position also every 15 s of play.
+    private func observeSession() {
+        let changes: [AnyPublisher<Void, Never>] = [
+            $queue.map { _ in () }.eraseToAnyPublisher(),
+            $index.map { _ in () }.eraseToAnyPublisher(),
+            $shuffle.map { _ in () }.eraseToAnyPublisher(),
+            $repeatMode.map { _ in () }.eraseToAnyPublisher(),
+            $radioStart.map { _ in () }.eraseToAnyPublisher(),
+        ]
+        Publishers.MergeMany(changes)
+            // Each sends its current value at once: not a change.
+            .dropFirst(changes.count)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.saveSoon() }
+            .store(in: &statusObservers)
+
+        let nc = NotificationCenter.default
+        for name in [UIApplication.didEnterBackgroundNotification, UIApplication.willTerminateNotification] {
+            nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.saveSession() }
+            }
+        }
+    }
+
+    private func saveSoon() {
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.saveSession()
+        }
+    }
+
+    private func saveSession() {
+        saveTask?.cancel()
+        saveTask = nil
+        let defaults = UserDefaults.standard
+        guard queue.indices.contains(index) else {
+            defaults.removeObject(forKey: Self.sessionKey)
+            defaults.removeObject(forKey: Self.sessionPositionKey)
+            return
+        }
+        var lo = 0
+        var hi = queue.count
+        if queue.count > Self.maxSavedTracks {
+            lo = max(0, min(index - 20, queue.count - Self.maxSavedTracks))
+            hi = lo + Self.maxSavedTracks
+        }
+        let kept = Array(queue[lo..<hi])
+        let keptIDs = Set(kept.map { $0.id })
+        // `unshuffle` places only the songs in the queue: the first order of those is enough.
+        var order: [Track]? = nil
+        if shuffle, let original = unshuffled {
+            let cut = original.filter { keptIDs.contains($0.id) }
+            if !cut.isEmpty { order = cut }
+        }
+        var radio: String? = nil
+        if let r = radioStart, keptIDs.contains(r) { radio = r }
+        let saved = SavedSession(queue: kept, index: index - lo, position: savedPosition,
+                                 shuffle: shuffle, unshuffled: order,
+                                 repeatMode: repeatMode.rawValue, radioStart: radio)
+        guard let data = try? JSONEncoder().encode(saved) else { return }
+        defaults.set(data, forKey: Self.sessionKey)
+        savePosition()
+    }
+
+    private var savedPosition: Double { position.isFinite ? max(0, position) : 0 }
+
+    private func savePosition() {
+        positionSavedAt = Date()
+        guard let id = current?.id else { return }
+        let entry: [String: Any] = ["id": id, "t": savedPosition]
+        UserDefaults.standard.set(entry, forKey: Self.sessionPositionKey)
+    }
+
+    // MARK: Sleep timer
+
+    /// Pauses `minutes` from now (fading out over 3 s). Replaces any timer set before.
+    func setSleepTimer(minutes: Int) {
+        cancelSleepTimer()
+        guard minutes > 0 else { return }
+        let deadline = Date().addingTimeInterval(TimeInterval(minutes) * 60)
+        sleepDeadline = deadline
+        plog("sleep timer set: \(minutes) min")
+        sleepTask = Task { [weak self] in
+            // Checked against the clock in steps, so time the app spent suspended counts.
+            while true {
+                let left = deadline.timeIntervalSinceNow
+                if left <= 0 { break }
+                try? await Task.sleep(nanoseconds: UInt64(min(left, 30) * 1_000_000_000))
+                if Task.isCancelled { return }
+            }
+            await self?.sleepTimerFired(deadline: deadline)
+        }
+    }
+
+    /// Pauses when the song playing ends (see `advance`). Replaces any timer set before.
+    func setSleepAtEndOfSong() {
+        cancelSleepTimer()
+        sleepAtEnd = true
+        plog("sleep timer set: end of song")
+    }
+
+    func cancelSleepTimer() {
+        let active = sleepDeadline != nil || sleepAtEnd || sleepFadeVolume != nil
+        sleepTask?.cancel()
+        sleepTask = nil
+        restoreSleepVolume()
+        if sleepDeadline != nil { sleepDeadline = nil }
+        if sleepAtEnd { sleepAtEnd = false }
+        if active { plog("sleep timer off") }
+    }
+
+    private func sleepTimerFired(deadline: Date) async {
+        sleepDeadline = nil
+        let late = -deadline.timeIntervalSinceNow
+        // Nothing playing, or the deadline passed while the app was suspended (so nothing
+        // played): nothing to stop. A call's end mustn't start the music again either.
+        guard wantsPlayback, late < 60 else {
+            plog("sleep timer fired (wants \(wantsPlayback), \(Int(late))s late): nothing to pause")
+            resumeAfterInterruption = false
+            return
+        }
+        plog("sleep timer fired: fading out")
+        let volume = player.volume
+        sleepFadeVolume = volume
+        let steps = 15
+        for step in 1...steps {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            // Cancelled (cancelSleepTimer has put the volume back already).
+            if Task.isCancelled || sleepFadeVolume == nil { return }
+            // Paused meanwhile (by the user, a call): leave it so.
+            if !wantsPlayback {
+                restoreSleepVolume()
+                resumeAfterInterruption = false
+                plog("sleep timer: paused during the fade")
+                return
+            }
+            player.volume = volume * Float(steps - step) / Float(steps)
+        }
+        pause()
+        restoreSleepVolume()
+        plog("sleep timer: paused")
+    }
+
+    private func restoreSleepVolume() {
+        guard let v = sleepFadeVolume else { return }
+        sleepFadeVolume = nil
+        player.volume = v
+    }
+
     // MARK: Recently played
 
     private static let recentKey = "recentlyPlayed"
@@ -944,11 +1189,13 @@ final class PlayerService: ObservableObject {
 
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] time in
             Task { @MainActor in
-                guard let self, !self.itemPending, time.seconds.isFinite else { return }
+                // Nothing loaded yet for the restored song: its saved position stays shown.
+                guard let self, !self.itemPending, self.restored == nil, time.seconds.isFinite else { return }
                 self.position = time.seconds
                 self.clock.position = time.seconds
                 self.prefetchNextIfNeeded()
                 self.endIfStreamEnded(at: time.seconds)
+                if self.isPlaying, Date().timeIntervalSince(self.positionSavedAt) >= 15 { self.savePosition() }
             }
         }
     }
