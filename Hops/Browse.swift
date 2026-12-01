@@ -128,6 +128,8 @@ extension YTMClient {
         switch pageType(nav) ?? "" {
         case "MUSIC_PAGE_TYPE_ALBUM", "MUSIC_PAGE_TYPE_AUDIOBOOK": return .album(id)
         case "MUSIC_PAGE_TYPE_ARTIST", "MUSIC_PAGE_TYPE_USER_CHANNEL": return .artist(id)
+        // An artist's songs in your library ("MPLA" and their channel): their own page opens.
+        case "MUSIC_PAGE_TYPE_LIBRARY_ARTIST": return .artist(id.hasPrefix("MPLA") ? String(id.dropFirst(4)) : id)
         case "MUSIC_PAGE_TYPE_PLAYLIST": return .playlist(id.hasPrefix("VL") ? String(id.dropFirst(2)) : id)
         default: return nil
         }
@@ -273,6 +275,8 @@ extension YTMClient {
             let items = shelf["contents"].array
             rows.append(contentsOf: items)
             token = token ?? itemToken(items) ?? continuation(shelf)
+            // A playlist's songs are all in its first shelf (as src/ytm.rs reads it).
+            if !isAlbum { break }
         }
         var tracks = rows.compactMap { listItem($0["musicResponsiveListItemRenderer"]) }
         if isAlbum {

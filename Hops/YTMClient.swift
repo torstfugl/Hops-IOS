@@ -306,6 +306,12 @@ actor YTMClient {
         return URL(string: s)
     }
 
+    /// "12M plays", "1.2M views": a count where a row might hold an album.
+    static func isCount(_ s: String) -> Bool {
+        let t = s.lowercased()
+        return [" plays", " play", " views", " view"].contains { t.hasSuffix($0) }
+    }
+
     static func listItem(_ r: JSON) -> Track? {
         let cols = r["flexColumns"].array
         guard let first = cols.first else { return nil }
@@ -324,11 +330,29 @@ actor YTMClient {
         var duration: Double?
         if let last = parts.last, looksLikeDuration(last) { duration = parseDuration(last); parts.removeLast() }
         if parts.first == "Song" || parts.first == "Video" { parts.removeFirst() }
+        // Playlist, album, liked-songs and history rows carry the length in a fixed column.
+        if let fixed = r["fixedColumns"][0]["musicResponsiveListItemFixedColumnRenderer"]["text"]["runs"][0]["text"].string,
+           looksLikeDuration(fixed) {
+            duration = parseDuration(fixed)
+        }
+        // The album: a run linking to an album page in any column after the title (library and
+        // history rows give it a column of its own), else the second part unless it is a count
+        // ("12M plays") rather than an album.
+        var album: String?
+        for column in cols.dropFirst() where album == nil {
+            let runs = column["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"].array
+            for run in runs where pageType(run["navigationEndpoint"]) == "MUSIC_PAGE_TYPE_ALBUM" {
+                album = run["text"].string
+                break
+            }
+        }
+        if album == nil, parts.count > 1, !isCount(parts[1]) { album = parts[1] }
         return Track(
             id: id,
             title: title,
-            artist: parts.first ?? "",
-            album: parts.count > 1 ? parts[1] : nil,
+            // Album rows can hold just the plays where the artist would be.
+            artist: parts.first.flatMap { isCount($0) ? nil : $0 } ?? "",
+            album: album,
             duration: duration,
             thumbnail: thumbnail(r["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"])
         )
