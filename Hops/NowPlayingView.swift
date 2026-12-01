@@ -1,21 +1,50 @@
 import AVKit
 import SwiftUI
 
-/// The album art, blurred and tinted, behind the whole screen.
-struct AmbientBackground: View {
-    let url: URL?
+/// The cover as a living background, like the desktop's: the cover shrunk to a handful of
+/// pixels (so it's already a soft blur), scaled up well past the screen, and slowly drifting,
+/// turning and breathing while music plays. Falls back to a plain tint until the cover is here.
+struct AnimatedBackdrop: View {
+    @EnvironmentObject var theme: Theme
+    @EnvironmentObject var player: PlayerService
+    @AppStorage("animatedBackground") private var animated = true
 
     var body: some View {
         ZStack {
             Color.black
-            AsyncImage(url: url, transaction: Transaction(animation: .easeInOut(duration: 0.6))) { phase in
-                if case .success(let image) = phase {
-                    image.resizable().scaledToFill().blur(radius: 70).saturation(1.4).opacity(0.6).transition(.opacity)
+            if let image = theme.artSmall {
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !(animated && player.isPlaying))) { ctx in
+                    let t = animated ? ctx.date.timeIntervalSinceReferenceDate : 0
+                    GeometryReader { g in
+                        let side = max(g.size.width, g.size.height)
+                        ZStack {
+                            layer(image, side: side * 1.7, x: sin(t / 11) * 0.16, y: cos(t / 13) * 0.12, turn: t * 3.0, breathe: 1 + 0.035 * sin(t / 2.3), size: g.size)
+                            layer(image, side: side * 1.4, x: cos(t / 9) * 0.2, y: sin(t / 12) * 0.16, turn: -t * 4.5, breathe: 1 + 0.03 * cos(t / 1.9), size: g.size)
+                                .opacity(0.55)
+                        }
+                        .frame(width: g.size.width, height: g.size.height)
+                        .clipped()
+                    }
                 }
+                .saturation(1.5)
+                .transition(.opacity)
+            } else {
+                theme.ambient.opacity(0.6)
             }
-            LinearGradient(colors: [.black.opacity(0.15), .black.opacity(0.75)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [.black.opacity(0.2), .black.opacity(0.7)], startPoint: .top, endPoint: .bottom)
         }
         .ignoresSafeArea()
+        .animation(.easeInOut(duration: 0.8), value: theme.artSmall != nil)
+    }
+
+    private func layer(_ image: UIImage, side: CGFloat, x: Double, y: Double, turn: Double, breathe: Double, size: CGSize) -> some View {
+        Image(uiImage: image)
+            .resizable()
+            .interpolation(.high)
+            .frame(width: side, height: side)
+            .scaleEffect(breathe)
+            .rotationEffect(.degrees(turn))
+            .offset(x: size.width * x, y: size.height * y)
     }
 }
 
@@ -36,11 +65,16 @@ private enum NowPlayingPane { case art, lyrics, queue }
 struct NowPlayingView: View {
     @EnvironmentObject var player: PlayerService
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject var theme: Theme
+    @AppStorage("autoHideControls") private var autoHide = true
+    @AppStorage("ambientLight") private var ambientLight = true
     @State private var pane: NowPlayingPane = .art
+    @State private var controlsVisible = true
+    @State private var hideTask: Task<Void, Never>?
 
     var body: some View {
         ZStack {
-            AmbientBackground(url: player.current?.thumbnail)
+            AnimatedBackdrop()
             VStack(spacing: 14) {
                 topBar
                 Group {
@@ -53,15 +87,34 @@ struct NowPlayingView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .transition(.opacity)
 
-                ProgressSection(clock: player.clock, duration: player.duration) { player.seek(to: $0) }
-                    .padding(.horizontal, 28)
-                controls
-                bottomBar
+                VStack(spacing: 14) {
+                    ProgressSection(clock: player.clock, duration: player.duration) { player.seek(to: $0) }
+                        .padding(.horizontal, 28)
+                    controls
+                    bottomBar
+                }
+                .opacity(controlsVisible ? 1 : 0)
+                .allowsHitTesting(controlsVisible)
             }
         }
         .foregroundColor(.white)
         .preferredColorScheme(.dark)
         .animation(.easeInOut(duration: 0.25), value: pane)
+        .simultaneousGesture(TapGesture().onEnded { poke() })
+        .onAppear { poke() }
+        .onChange(of: pane) { _ in poke() }
+        .onChange(of: player.isPlaying) { _ in poke() }
+    }
+
+    /// Controls show on any touch and, on the lyrics, fade away after a few seconds.
+    private func poke() {
+        hideTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.25)) { controlsVisible = true }
+        guard autoHide, pane == .lyrics, player.isPlaying else { return }
+        hideTask = Task {
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            if !Task.isCancelled { withAnimation(.easeInOut(duration: 0.4)) { controlsVisible = false } }
+        }
     }
 
     private var topBar: some View {
@@ -81,7 +134,7 @@ struct NowPlayingView: View {
             Artwork(url: player.current?.thumbnail)
                 .aspectRatio(1, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 14))
-                .shadow(color: .black.opacity(0.5), radius: 24, y: 12)
+                .shadow(color: ambientLight ? theme.glow.opacity(0.55) : .black.opacity(0.5), radius: ambientLight ? 46 : 24, y: 12)
             titleBlock
             Spacer(minLength: 0)
         }
@@ -170,27 +223,24 @@ struct NowPlayingView: View {
 }
 
 /// The seek bar. It watches the playback clock itself, so the rest of the screen isn't
-/// redrawn as the position moves.
+/// redrawn as the position moves. The knob only shows while you touch it, unless Settings says otherwise.
 private struct ProgressSection: View {
     @ObservedObject var clock: PlaybackClock
     let duration: Double
     let seek: (Double) -> Void
+    @AppStorage("seekKnobAlways") private var knobAlways = false
     @State private var scrubbing = false
     @State private var scrubPosition: Double = 0
 
     private var shown: Double { scrubbing ? scrubPosition : clock.position }
 
     var body: some View {
-        VStack(spacing: 4) {
-            Slider(
-                value: Binding(get: { shown }, set: { scrubPosition = $0 }),
-                in: 0...max(duration, 1),
-                onEditingChanged: { editing in
-                    if editing { scrubPosition = clock.position; scrubbing = true }
-                    else { seek(scrubPosition); scrubbing = false }
-                }
+        VStack(spacing: 2) {
+            SeekBar(
+                value: shown, total: duration, alwaysKnob: knobAlways, dragging: scrubbing,
+                onScrub: { scrubPosition = $0; scrubbing = true },
+                onCommit: { seek($0); scrubbing = false }
             )
-            .tint(.white)
             HStack {
                 Text(formatTime(shown))
                 Spacer()
@@ -198,5 +248,38 @@ private struct ProgressSection: View {
             }
             .font(.caption).monospacedDigit().foregroundColor(.white.opacity(0.6))
         }
+    }
+}
+
+private struct SeekBar: View {
+    let value: Double
+    let total: Double
+    let alwaysKnob: Bool
+    let dragging: Bool
+    let onScrub: (Double) -> Void
+    let onCommit: (Double) -> Void
+
+    var body: some View {
+        GeometryReader { g in
+            let w = max(g.size.width, 1)
+            let frac = total > 0 ? min(1, max(0, value / total)) : 0
+            let h: CGFloat = dragging ? 8 : 4
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.22)).frame(height: h)
+                Capsule().fill(Color.accentColor).frame(width: w * frac, height: h)
+                if dragging || alwaysKnob {
+                    Circle().fill(Color.white).frame(width: 14, height: 14).offset(x: w * frac - 7).transition(.opacity)
+                }
+            }
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { onScrub(total * min(1, max(0, $0.location.x / w))) }
+                    .onEnded { onCommit(total * min(1, max(0, $0.location.x / w))) }
+            )
+        }
+        .frame(height: 24)
+        .animation(.easeOut(duration: 0.15), value: dragging)
     }
 }

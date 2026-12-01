@@ -62,7 +62,7 @@ struct CollectionView: View {
                 Button { player.playCollection(c.tracks, shuffled: false) } label: {
                     Label("Play", systemImage: "play.fill").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(AccentButtonStyle())
                 Button { player.playCollection(c.tracks, shuffled: true) } label: {
                     Label("Shuffle", systemImage: "shuffle").frame(maxWidth: .infinity)
                 }

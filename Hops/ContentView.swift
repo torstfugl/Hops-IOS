@@ -128,13 +128,25 @@ struct TrackRow: View {
     let track: Track
     var highlighted = false
     var number: Int?
+    @EnvironmentObject var player: PlayerService
 
     var body: some View {
         HStack(spacing: 12) {
             if let number {
-                Text("\(number)").font(.subheadline).monospacedDigit().foregroundStyle(.secondary).frame(width: 24)
+                ZStack {
+                    if highlighted { PlayingBars(animating: player.isPlaying) }
+                    else { Text("\(number)").font(.subheadline).monospacedDigit().foregroundStyle(.secondary) }
+                }
+                .frame(width: 24)
             } else {
-                Artwork(url: track.thumbnail).frame(width: 48, height: 48).clipShape(RoundedRectangle(cornerRadius: 6))
+                Artwork(url: track.thumbnail)
+                    .frame(width: 48, height: 48)
+                    .overlay {
+                        if highlighted {
+                            ZStack { Color.black.opacity(0.5); PlayingBars(animating: player.isPlaying) }
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(track.title).lineLimit(1).foregroundStyle(highlighted ? Color.accentColor : Color.primary)

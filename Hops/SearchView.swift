@@ -3,6 +3,7 @@ import SwiftUI
 struct SearchView: View {
     @EnvironmentObject var player: PlayerService
     @EnvironmentObject var ui: UIState
+    @EnvironmentObject var theme: Theme
     @State private var text = ""
     @State private var submitted = ""
     @State private var filter: SearchFilter = .all
@@ -67,7 +68,7 @@ struct SearchView: View {
                             .font(.subheadline)
                             .padding(.horizontal, 14).padding(.vertical, 7)
                             .background(filter == f ? Color.accentColor : Color.secondary.opacity(0.18), in: Capsule())
-                            .foregroundStyle(filter == f ? Color.white : Color.primary)
+                            .foregroundStyle(filter == f ? theme.onAccent : Color.primary)
                     }
                     .buttonStyle(.plain)
                 }

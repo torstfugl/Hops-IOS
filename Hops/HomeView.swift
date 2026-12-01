@@ -2,6 +2,7 @@ import SwiftUI
 
 struct HomeView: View {
     @EnvironmentObject var auth: AuthService
+    @EnvironmentObject var theme: Theme
 
     private struct Cached {
         var page: HomePage
@@ -62,7 +63,7 @@ struct HomeView: View {
                             .font(.subheadline)
                             .padding(.horizontal, 14).padding(.vertical, 7)
                             .background(on ? Color.accentColor : Color.secondary.opacity(0.18), in: Capsule())
-                            .foregroundStyle(on ? Color.white : Color.primary)
+                            .foregroundStyle(on ? theme.onAccent : Color.primary)
                     }
                     .buttonStyle(.plain)
                 }

@@ -70,3 +70,12 @@ valid. If Google shows "this browser may not be secure", tell me, since that nee
 Now Playing has a lyrics button. Word-by-word lyrics come from Unison, line-synced from
 LRCLib, with YouTube Music's own plain lyrics as a fallback; the line being sung is
 highlighted word by word where the source times its words, and tapping a line seeks to it.
+
+## The ytm-rs look
+
+Dark, white accent by default (Settings › Accent colour: other colours, a custom one, or
+follow the album art), frosted glass for the player and tab bar, the playing song's colour
+behind every screen, and on Now Playing: an animated cover background that drifts and
+breathes while music plays, an ambient glow behind the cover, a seek knob that only shows
+while you touch the bar, and controls that fade away on the lyrics. Each is a toggle under
+Settings › Now playing.

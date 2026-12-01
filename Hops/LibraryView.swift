@@ -28,7 +28,7 @@ struct LibraryView: View {
                             Button { auth.showSignIn = true } label: {
                                 Label("Sign in with Google", systemImage: "person.crop.circle").frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(AccentButtonStyle())
                         }
                         .padding(.vertical, 6)
                     }

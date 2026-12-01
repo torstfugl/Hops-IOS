@@ -6,6 +6,10 @@ struct SettingsView: View {
     @EnvironmentObject var theme: Theme
     @AppStorage("appearance") private var appearance = "dark"
     @AppStorage("autoplay") private var autoplay = true
+    @AppStorage("animatedBackground") private var animatedBackground = true
+    @AppStorage("ambientLight") private var ambientLight = true
+    @AppStorage("autoHideControls") private var autoHideControls = true
+    @AppStorage("seekKnobAlways") private var seekKnobAlways = false
     @State private var confirmSignOut = false
 
     var body: some View {
@@ -50,6 +54,13 @@ struct SettingsView: View {
                         Text("System").tag("system")
                     }
                     .pickerStyle(.segmented)
+                }
+
+                Section("Now playing") {
+                    Toggle("Animated background", isOn: $animatedBackground)
+                    Toggle("Ambient light", isOn: $ambientLight)
+                    Toggle("Auto-hide controls on lyrics", isOn: $autoHideControls)
+                    Toggle("Always show the seek knob", isOn: $seekKnobAlways)
                 }
 
                 Section {

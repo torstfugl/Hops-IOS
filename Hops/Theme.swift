@@ -4,7 +4,7 @@ import UIKit
 /// One accent colour for the whole app (toggles, buttons, links, chips, the seek bar),
 /// picked in Settings, or following the album art of the song that's playing.
 enum AccentChoice: String, CaseIterable, Identifiable {
-    case red, orange, yellow, green, teal, blue, purple, pink, art, custom
+    case white, red, orange, yellow, green, teal, blue, purple, pink, art, custom
 
     var id: String { rawValue }
 
@@ -18,6 +18,7 @@ enum AccentChoice: String, CaseIterable, Identifiable {
 
     var preset: Color? {
         switch self {
+        case .white: return Color.white
         case .red: return Color(red: 1.0, green: 0.306, blue: 0.271)
         case .orange: return Color(red: 1.0, green: 0.58, blue: 0.2)
         case .yellow: return Color(red: 1.0, green: 0.82, blue: 0.25)
@@ -44,14 +45,22 @@ final class Theme: ObservableObject {
     }
     /// The dominant colour of the playing song's cover.
     @Published private(set) var art: UIColor?
+    /// The cover shrunk to a few dozen pixels: scaled back up it is the soft blur the
+    /// animated background is made of.
+    @Published private(set) var artSmall: UIImage?
 
     private var artURL: URL?
-    private static let cache = NSCache<NSURL, UIColor>()
-    private static let fallback = AccentChoice.red.preset ?? .red
+    private final class ArtInfo {
+        let color: UIColor
+        let small: UIImage
+        init(color: UIColor, small: UIImage) { self.color = color; self.small = small }
+    }
+    private static let cache = NSCache<NSURL, ArtInfo>()
+    private static let fallback = Color.white
 
     init() {
         let d = UserDefaults.standard
-        choice = AccentChoice(rawValue: d.string(forKey: "accentChoice") ?? "") ?? .red
+        choice = AccentChoice(rawValue: d.string(forKey: "accentChoice") ?? "") ?? .white
         custom = Self.color(hex: d.string(forKey: "accentCustom") ?? "FF4E45")
     }
 
@@ -69,19 +78,36 @@ final class Theme: ObservableObject {
         return accent.opacity(0.6)
     }
 
+    /// Text and icons that sit on the accent: black on a light one, white on a dark one.
+    var onAccent: Color {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(accent).getRed(&r, green: &g, blue: &b, alpha: &a)
+        return (0.299 * r + 0.587 * g + 0.114 * b) > 0.6 ? .black : .white
+    }
+
+    /// The glow behind the cover on Now Playing ("ambient light").
+    var glow: Color {
+        if let art { return Color(uiColor: art.vivid) }
+        return Color.white.opacity(0.5)
+    }
+
     /// Follow the cover of the song that's playing.
     func follow(_ url: URL?) async {
         guard url != artURL else { return }
         artURL = url
-        guard let url else { withAnimation(.easeInOut(duration: 0.8)) { art = nil }; return }
+        guard let url else {
+            withAnimation(.easeInOut(duration: 0.8)) { art = nil; artSmall = nil }
+            return
+        }
         if let hit = Self.cache.object(forKey: url as NSURL) {
-            withAnimation(.easeInOut(duration: 0.8)) { art = hit }
+            withAnimation(.easeInOut(duration: 0.8)) { art = hit.color; artSmall = hit.small }
             return
         }
         guard let (data, _) = try? await URLSession.shared.data(from: url),
               let image = UIImage(data: data), let c = ArtPalette.dominant(image) else { return }
-        Self.cache.setObject(c, forKey: url as NSURL)
-        if artURL == url { withAnimation(.easeInOut(duration: 0.8)) { art = c } }
+        let small = image.shrunk(to: 48)
+        Self.cache.setObject(ArtInfo(color: c, small: small), forKey: url as NSURL)
+        if artURL == url { withAnimation(.easeInOut(duration: 0.8)) { art = c; artSmall = small } }
     }
 
     private static func hex(_ c: Color) -> String {
@@ -157,5 +183,55 @@ struct AmbientTint: View {
             startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.7)
         )
         .ignoresSafeArea()
+    }
+}
+
+extension UIImage {
+    /// A square copy `side` pixels across.
+    func shrunk(to side: CGFloat) -> UIImage {
+        let size = CGSize(width: side, height: side)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in draw(in: CGRect(origin: .zero, size: size)) }
+    }
+}
+
+/// The accent-coloured button: Play, Shuffle, Sign in. Its text turns black on a light accent.
+struct AccentButtonStyle: ButtonStyle {
+    func makeBody(configuration: ButtonStyleConfiguration) -> some View {
+        AccentButtonBody(configuration: configuration)
+    }
+}
+
+private struct AccentButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    @EnvironmentObject var theme: Theme
+
+    var body: some View {
+        configuration.label
+            .font(.headline)
+            .padding(.vertical, 11)
+            .frame(maxWidth: .infinity)
+            .foregroundColor(theme.onAccent)
+            .background(theme.accent, in: Capsule())
+            .opacity(configuration.isPressed ? 0.75 : 1)
+    }
+}
+
+/// Three bars that dance: marks the song that's playing in a list.
+struct PlayingBars: View {
+    let animating: Bool
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !animating)) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            HStack(alignment: .bottom, spacing: 2.5) {
+                ForEach(0..<3, id: \.self) { i in
+                    let phase = Double(i)
+                    Capsule().fill(Color.white).frame(width: 3, height: animating ? 5 + 11 * abs(sin(t * (3.2 + phase * 1.3) + phase * 1.7)) : 6)
+                }
+            }
+            .frame(height: 18, alignment: .bottom)
+        }
     }
 }
