@@ -54,6 +54,8 @@ final class PlayerService: ObservableObject {
     /// Whether the user wants music playing: an interruption (a call, Siri) only resumes
     /// what was playing, and a pause by the user stays paused.
     private var wantsPlayback = false
+    /// Whether music was wanted when the current interruption began: only then may its end resume it.
+    private var resumeAfterInterruption = false
 
     init() {
         configureAudioSession()
@@ -328,10 +330,12 @@ final class PlayerService: ObservableObject {
             Task { @MainActor in self?.itemEnded() }
         }
 
-        activateSession()
         player.replaceCurrentItem(with: item)
         if seconds > 0 { _ = await player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600)) }
         guard !Task.isCancelled else { return }
+        // Paused while it loaded (from the lock screen, say): it stays paused, ready to play.
+        guard wantsPlayback else { return }
+        activateSession()
         player.play()
     }
 
@@ -379,8 +383,9 @@ final class PlayerService: ObservableObject {
         isLoading = false
         failuresInARow += 1
         errorMessage = error.localizedDescription
-        // Skip an unplayable song, but not forever.
-        if failuresInARow < 3, queue.indices.contains(index + 1) { start(index: index + 1) }
+        // Skip an unplayable song, but not forever. Stopping here also hands back the other
+        // app's volume and keeps an interruption's end from restarting this song.
+        if failuresInARow < 3, queue.indices.contains(index + 1) { start(index: index + 1) } else { pause() }
     }
 
     private func advance(auto: Bool) {
@@ -535,9 +540,22 @@ final class PlayerService: ObservableObject {
             let opts = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
             Task { @MainActor in
                 guard let self, let raw, let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
-                // Resume only what the interruption stopped, not a song the user had paused.
-                if type == .ended, self.wantsPlayback, let opts, AVAudioSession.InterruptionOptions(rawValue: opts).contains(.shouldResume) {
-                    self.resume()
+                switch type {
+                case .began:
+                    self.resumeAfterInterruption = self.wantsPlayback
+                case .ended:
+                    // Resume only what the interruption stopped, not a song the user had paused.
+                    let shouldResume = opts.map { AVAudioSession.InterruptionOptions(rawValue: $0).contains(.shouldResume) } ?? false
+                    let playAgain = shouldResume && self.resumeAfterInterruption && self.wantsPlayback
+                    self.resumeAfterInterruption = false
+                    if playAgain {
+                        self.resume()
+                    } else if !self.isPlaying {
+                        // Not resumed: it stays stopped, and a later interruption won't start it.
+                        self.wantsPlayback = false
+                    }
+                @unknown default:
+                    break
                 }
             }
         }
