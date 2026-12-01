@@ -13,7 +13,7 @@ struct ArtistView: View {
             if let page {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 24) {
-                        banner(page)
+                        hero(page)
                         if !page.top.isEmpty { topSongs(page) }
                         ForEach(page.shelves) { ShelfView(shelf: $0) }
                         if let d = page.description {
@@ -43,7 +43,7 @@ struct ArtistView: View {
         .task { if page == nil { await load() } }
     }
 
-    private func banner(_ page: ArtistPage) -> some View {
+    private func hero(_ page: ArtistPage) -> some View {
         VStack(spacing: 12) {
             Artwork(url: page.banner)
                 .frame(width: 180, height: 180)

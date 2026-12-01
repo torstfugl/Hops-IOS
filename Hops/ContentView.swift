@@ -416,7 +416,9 @@ struct MiniPlayer: View {
             .onEnded { value in
                 let dx = value.translation.width, dy = value.translation.height
                 let px = value.predictedEndTranslation.width, py = value.predictedEndTranslation.height
-                let flungUp: Bool = (dy < -40 && abs(dy) > 1.5 * abs(dx)) || (py < -120 && abs(py) > 1.5 * abs(px))
+                let draggedUp: Bool = dy < -40 && abs(dy) > 1.5 * abs(dx)
+                let flungUpFast: Bool = py < -120 && abs(py) > 1.5 * abs(px)
+                let flungUp: Bool = draggedUp || flungUpFast
                 let sideways: Bool = abs(dx) > abs(dy) && (abs(dx) > 70 || abs(px) > 160)
                 if flungUp {
                     Haptics.impact(.light)
