@@ -5,6 +5,8 @@ struct SearchView: View {
     @EnvironmentObject var ui: UIState
     @EnvironmentObject var theme: Theme
     @Environment(\.toasts) private var toasts
+    /// Bumped by a tap on Search in the tab bar while this page is in front: results to the top.
+    @Environment(\.scrollToTopTick) private var scrollToTopTick
     @State private var text = ""
     @State private var submitted = ""
     @State private var filter: SearchFilter = .all
@@ -21,7 +23,7 @@ struct SearchView: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        NavigationStack {
+        ZStack {
             VStack(spacing: 0) {
                 field
                 if !submitted.isEmpty && !focused { filterChips }
@@ -30,7 +32,6 @@ struct SearchView: View {
             .bottomBarInset()
             .background(AmbientTint(tab: .search))
             .navigationTitle("Search")
-            .navigationDestination(for: Route.self) { RouteView(route: $0) }
             .task(id: text) { await loadSuggestions() }
             .onChange(of: focused) { isFocused in
                 ui.searching = isFocused
@@ -189,22 +190,36 @@ struct SearchView: View {
 
     private var results: some View {
         let songs: [Track] = rows.compactMap { if case .track(let t) = $0 { return t } else { return nil } }
-        return List {
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                switch row {
-                case .track(let t):
-                    Button { player.play(t, in: songs) } label: { TrackRow(track: t, highlighted: player.current?.id == t.id) }
-                        .buttonStyle(.plain)
-                        .songRowActions(t, player: player, toasts: toasts)
-                case .card(let c):
-                    if case .route(let r) = c.kind {
-                        NavigationLink(value: r) { CardRow(card: c) }
+        return ScrollViewReader { proxy in
+            List {
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                    switch row {
+                    case .track(let t):
+                        songRow(t, in: songs)
+                    case .card(let c):
+                        if case .route(let r) = c.kind {
+                            NavigationLink(value: r) { CardRow(card: c) }
+                        }
                     }
                 }
             }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .onChange(of: scrollToTopTick) { _ in
+                withAnimation(.easeInOut(duration: 0.35)) { proxy.scrollTo(0, anchor: .top) }
+            }
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
+    }
+
+    /// A song plays when tapped; its "⋯" (a button of its own: both are borderless, so a
+    /// List row doesn't hand one's tap to the other) opens the song menu.
+    private func songRow(_ t: Track, in songs: [Track]) -> some View {
+        HStack(spacing: 4) {
+            Button { player.play(t, in: songs) } label: { TrackRow(track: t, highlighted: player.current?.id == t.id) }
+                .buttonStyle(.borderless)
+            SongMoreButton(track: t)
+        }
+        .songRowActions(t)
     }
 
     // MARK: Actions

@@ -61,8 +61,9 @@ struct ContentView: View {
     @EnvironmentObject var auth: AuthService
     @EnvironmentObject var theme: Theme
     @EnvironmentObject var ui: UIState
+    @EnvironmentObject var nav: NavModel
+    @Environment(\.songActions) private var actions
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var tab: AppTab = .home
 
     /// The bars slide away while searching; with Reduce Motion they only fade.
     private var barsTransition: AnyTransition {
@@ -71,19 +72,20 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            layer(.home) { HomeView() }
-            layer(.search) { SearchView() }
-            layer(.library) { LibraryView() }
+            layer(.home) { TabStack(nav: nav, tab: .home) { HomeView() } }
+            layer(.search) { TabStack(nav: nav, tab: .search) { SearchView() } }
+            layer(.library) { TabStack(nav: nav, tab: .library) { LibraryView() } }
             layer(.settings) { SettingsView() }
         }
-        .animation(.easeInOut(duration: 0.3), value: tab)
-        .onChange(of: tab) { ui.tab = $0 }
+        .animation(.easeInOut(duration: 0.3), value: ui.tab)
         .task(id: player.current?.thumbnail) { await theme.follow(player.current?.thumbnail) }
+        // The playing song's like, for Now Playing's menu: read only while it is open.
+        .task(id: ratingKey) { await loadRating() }
         .overlay(alignment: .bottom) {
             if !ui.searching {
                 VStack(spacing: 0) {
                     MiniPlayer()
-                    TabBar(selection: $tab)
+                    TabBar(selection: $ui.tab) { nav.reselect($0) }
                 }
                 // The pill rises into place when the first song starts.
                 .animation(.spring(response: 0.4, dampingFraction: 0.85), value: player.current == nil)
@@ -104,33 +106,67 @@ struct ContentView: View {
         .sheet(isPresented: $player.showNowPlaying) {
             NowPlayingView()
                 .environmentObject(player)
+                .environment(\.songActions, actions)
                 .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $auth.showSignIn) {
             SignInView().environmentObject(auth)
         }
+        .modifier(RootPickerIfReady(center: actions))
+    }
+
+    /// The song Now Playing shows while it is open, nil otherwise.
+    private var ratingKey: String? {
+        player.showNowPlaying ? player.current?.id : nil
+    }
+
+    private func loadRating() async {
+        guard let id = ratingKey, let actions else { return }
+        // A moment's wait: skipping through songs doesn't send a request for each.
+        try? await Task.sleep(nanoseconds: 600_000_000)
+        if Task.isCancelled { return }
+        await actions.loadRating(id)
     }
 
     private func layer<Content: View>(_ t: AppTab, @ViewBuilder _ content: () -> Content) -> some View {
         content()
             .environment(\.screenTab, t)
-            .opacity(tab == t ? 1 : 0)
-            .allowsHitTesting(tab == t)
-            .accessibilityHidden(tab != t)
+            .opacity(ui.tab == t ? 1 : 0)
+            .allowsHitTesting(ui.tab == t)
+            .accessibilityHidden(ui.tab != t)
+    }
+}
+
+/// The playlist picker on the root, once the action center is in the environment.
+private struct RootPickerIfReady: ViewModifier {
+    let center: SongActionCenter?
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if let center {
+            content.rootPlaylistPicker(center)
+        } else {
+            content
+        }
     }
 }
 
 struct TabBar: View {
     @Binding var selection: AppTab
+    /// The tab already selected was tapped again (back to its first page, or to its top).
+    var reselect: (AppTab) -> Void = { _ in }
 
     private func traits(_ t: AppTab) -> AccessibilityTraits {
         selection == t ? [.isButton, .isSelected] : .isButton
     }
 
+    private func tap(_ t: AppTab) {
+        if selection == t { reselect(t) } else { selection = t }
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             ForEach(AppTab.allCases, id: \.self) { t in
-                Button { selection = t } label: {
+                Button { tap(t) } label: {
                     VStack(spacing: 3) {
                         Image(systemName: t.icon).font(.system(size: 20))
                         Text(t.title).font(.caption2).lineLimit(1).minimumScaleFactor(0.7)
@@ -256,7 +292,6 @@ struct CardRow: View {
 struct CardView: View {
     let card: Card
     @EnvironmentObject var player: PlayerService
-    @Environment(\.toasts) private var toasts
     private let side: CGFloat = 150
 
     var body: some View {
@@ -264,7 +299,7 @@ struct CardView: View {
         case .song(let track):
             Button { player.play(track, in: [track]) } label: { label }
                 .buttonStyle(PressableStyle())
-                .songMenu(track, player: player, toasts: toasts)
+                .songMenu(track)
         case .route(let route):
             NavigationLink(value: route) { label }.buttonStyle(PressableStyle())
         }
@@ -285,7 +320,6 @@ struct CardView: View {
 struct ShelfView: View {
     let shelf: Shelf
     @EnvironmentObject var player: PlayerService
-    @Environment(\.toasts) private var toasts
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -305,13 +339,7 @@ struct ShelfView: View {
                     LazyHStack(alignment: .top, spacing: 16) {
                         ForEach(Array(columns.enumerated()), id: \.offset) { _, column in
                             VStack(spacing: 8) {
-                                ForEach(column) { track in
-                                    Button { player.play(track, in: shelf.songs) } label: {
-                                        TrackRow(track: track, highlighted: player.current?.id == track.id)
-                                    }
-                                    .buttonStyle(PressableStyle(scale: 0.98))
-                                    .songMenu(track, player: player, toasts: toasts)
-                                }
+                                ForEach(column) { track in songRow(track) }
                             }
                             .frame(width: UIScreen.main.bounds.width - 64)
                         }
@@ -320,6 +348,19 @@ struct ShelfView: View {
                 }
             }
         }
+    }
+
+    /// A song plays when tapped; its "⋯" opens the song menu, as a long press does.
+    private func songRow(_ track: Track) -> some View {
+        let highlighted: Bool = player.current?.id == track.id
+        return HStack(spacing: 2) {
+            Button { player.play(track, in: shelf.songs) } label: {
+                TrackRow(track: track, highlighted: highlighted)
+            }
+            .buttonStyle(PressableStyle(scale: 0.98))
+            SongMoreButton(track: track)
+        }
+        .songMenu(track)
     }
 
     private var columns: [[Track]] {

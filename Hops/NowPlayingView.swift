@@ -75,6 +75,8 @@ struct NowPlayingView: View {
         .onDisappear { revealTask?.cancel() }
         .onChange(of: pane) { _ in poke() }
         .onChange(of: player.isPlaying) { _ in poke() }
+        // The "⋯" menu's playlist picker and toasts.
+        .nowPlayingSongActions()
     }
 
     /// The cover and title morph between the layouts; with Reduce Motion the panes just switch.
@@ -130,7 +132,10 @@ struct NowPlayingView: View {
         if pane == .art {
             VStack(alignment: .leading, spacing: 18) {
                 bigCover
-                titleBlock
+                HStack(alignment: .top, spacing: 8) {
+                    titleBlock
+                    NowPlayingMoreButton(track: player.current)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
@@ -138,6 +143,7 @@ struct NowPlayingView: View {
                 smallCover
                 titleBlock
                 Spacer(minLength: 0)
+                NowPlayingMoreButton(track: player.current)
             }
         }
     }

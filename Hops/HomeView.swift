@@ -5,6 +5,8 @@ struct HomeView: View {
     @EnvironmentObject var theme: Theme
     @Environment(\.toasts) private var toasts
     @Environment(\.scenePhase) private var scenePhase
+    /// Bumped by a tap on Home in the tab bar while this page is in front: back to the top.
+    @Environment(\.scrollToTopTick) private var scrollToTopTick
 
     private struct Cached {
         var page: HomePage
@@ -37,10 +39,10 @@ struct HomeView: View {
     private var waiting: Bool { inFlight.contains(selected) && cache[selected] == nil }
 
     var body: some View {
-        NavigationStack {
+        ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 26) {
-                    if !chips.isEmpty { chipRow }
+                    if !chips.isEmpty { chipRow.id(Self.topID) }
                     if waiting || (shown == nil && error == nil) {
                         if !readingDisk { SkeletonShelves() }
                     } else if let shown {
@@ -65,7 +67,18 @@ struct HomeView: View {
             .refreshable { await refresh() }
             .task(id: auth.epoch) { await reload() }
             .onChange(of: scenePhase) { appActive = $0 == .active }
-            .navigationDestination(for: Route.self) { RouteView(route: $0) }
+            .onChange(of: scrollToTopTick) { _ in scrollToTop(proxy) }
+        }
+    }
+
+    private static let topID = "home-top"
+
+    /// To the chips (or the first shelf when there are none).
+    private func scrollToTop(_ proxy: ScrollViewProxy) {
+        if !chips.isEmpty {
+            withAnimation(.easeInOut(duration: 0.35)) { proxy.scrollTo(Self.topID, anchor: .top) }
+        } else if let first = shown?.shelves.first {
+            withAnimation(.easeInOut(duration: 0.35)) { proxy.scrollTo(first.id, anchor: .top) }
         }
     }
 

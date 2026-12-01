@@ -3,7 +3,6 @@ import SwiftUI
 struct ArtistView: View {
     let id: String
     @EnvironmentObject var player: PlayerService
-    @Environment(\.toasts) private var toasts
     @State private var page: ArtistPage?
     @State private var error: String?
     /// A pull to refresh that failed: said in a banner, the page already shown stays.
@@ -41,7 +40,17 @@ struct ArtistView: View {
         .background(AmbientTint())
         .navigationTitle(page?.name ?? "")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar { shareItem }
         .task { if page == nil { await load() } }
+    }
+
+    private var shareItem: some ToolbarContent {
+        ToolbarItem(placement: .navigationBarTrailing) {
+            if let url = MusicLinks.artist(id) {
+                ShareLink(item: url) { Image(systemName: "square.and.arrow.up") }
+                    .accessibilityLabel("Share artist")
+            }
+        }
     }
 
     private func hero(_ page: ArtistPage) -> some View {
@@ -73,13 +82,22 @@ struct ArtistView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Songs").font(.title2.bold()).padding(.horizontal, 16)
             ForEach(Array(page.top.enumerated()), id: \.offset) { _, t in
-                Button { player.play(t, in: page.top) } label: {
-                    TrackRow(track: t, highlighted: player.current?.id == t.id).padding(.horizontal, 16)
-                }
-                .buttonStyle(PressableStyle(scale: 0.98))
-                .songMenu(t, player: player, toasts: toasts)
+                topSongRow(t, in: page.top)
             }
         }
+    }
+
+    private func topSongRow(_ t: Track, in songs: [Track]) -> some View {
+        let highlighted: Bool = player.current?.id == t.id
+        return HStack(spacing: 4) {
+            Button { player.play(t, in: songs) } label: {
+                TrackRow(track: t, highlighted: highlighted)
+            }
+            .buttonStyle(PressableStyle(scale: 0.98))
+            SongMoreButton(track: t, context: .page(.artist(id)))
+        }
+        .padding(.leading, 16).padding(.trailing, 8)
+        .songMenu(t, in: .page(.artist(id)))
     }
 
     /// Loads the page, or reloads it keeping the current one on screen until the new one arrives.

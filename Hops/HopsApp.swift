@@ -7,6 +7,8 @@ struct HopsApp: App {
     @StateObject private var theme = Theme()
     @StateObject private var ui = UIState()
     @StateObject private var toasts = ToastCenter()
+    @StateObject private var nav = NavModel()
+    @StateObject private var actions = SongActionCenter()
     @AppStorage("appearance") private var appearance = "dark"
     @AppStorage("perfOverlay") private var perfOverlay = false
 
@@ -31,12 +33,17 @@ struct HopsApp: App {
                 .environmentObject(theme)
                 .environmentObject(ui)
                 .environmentObject(toasts)
+                .environmentObject(nav)
                 .environment(\.toasts, toasts)
+                .environment(\.songActions, actions)
                 .tint(theme.accent)
                 .accentColor(theme.accent)
                 .toggleStyle(AccentToggleStyle())
                 .preferredColorScheme(scheme)
-                .onAppear { PerfOverlayController.shared.setEnabled(perfOverlay, ui: ui, player: player) }
+                .onAppear {
+                    actions.attach(player: player, auth: auth, ui: ui, toasts: toasts, nav: nav)
+                    PerfOverlayController.shared.setEnabled(perfOverlay, ui: ui, player: player)
+                }
                 .onChange(of: perfOverlay) { PerfOverlayController.shared.setEnabled($0, ui: ui, player: player) }
         }
     }

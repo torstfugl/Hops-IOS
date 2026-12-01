@@ -93,7 +93,7 @@ struct ToastOverlay: View {
     }
 }
 
-private struct ToastPill: View {
+struct ToastPill: View {
     let toast: ToastCenter.Toast
 
     var body: some View {
@@ -107,5 +107,29 @@ private struct ToastPill: View {
             .shadow(color: .black.opacity(0.2), radius: 8, y: 3)
             .padding(.horizontal, 24)
             .accessibilityElement(children: .combine)
+    }
+}
+
+/// The toast over a sheet (Now Playing), which covers the app's own toast: at the top, the
+/// same pill. It only shows toasts; the playback-failure watch stays with `ToastOverlay`.
+struct SheetToastOverlay: View {
+    @ObservedObject var center: ToastCenter
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var transition: AnyTransition {
+        reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity)
+    }
+
+    var body: some View {
+        ZStack {
+            if let toast = center.current {
+                ToastPill(toast: toast)
+                    .id(toast.id)
+                    .transition(transition)
+                    .onTapGesture { center.dismiss() }
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: center.current)
+        .padding(.top, 8)
     }
 }

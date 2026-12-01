@@ -8,7 +8,7 @@ struct LibraryView: View {
     @State private var confirmClearRecent = false
 
     var body: some View {
-        NavigationStack {
+        ZStack {
             List {
                 if auth.expired {
                     Section {
@@ -46,11 +46,7 @@ struct LibraryView: View {
                 } else {
                     Section {
                         ForEach(player.recent) { track in
-                            Button { player.play(track, in: player.recent) } label: {
-                                TrackRow(track: track, highlighted: player.current?.id == track.id)
-                            }
-                            .buttonStyle(.plain)
-                            .songRowActions(track, player: player, toasts: toasts)
+                            recentRow(track)
                         }
                     } header: {
                         HStack {
@@ -71,7 +67,6 @@ struct LibraryView: View {
             .bottomBarInset()
             .background(AmbientTint(tab: .library))
             .navigationTitle("Library")
-            .navigationDestination(for: Route.self) { RouteView(route: $0) }
             // On the list, not on the buttons: their rows are rebuilt as Recently played changes.
             .confirmationDialog("Clear recently played?", isPresented: $confirmClearRecent, titleVisibility: .visible) {
                 Button("Clear recently played", role: .destructive) {
@@ -82,10 +77,24 @@ struct LibraryView: View {
                 Text("The songs under Recently played are removed from this iPhone.")
             }
         }
-        // One dialog per view: the sign-out one sits on the navigation stack.
+        // One dialog per view: the sign-out one sits on the container around the list.
         .confirmationDialog("Sign out of YouTube Music?", isPresented: $confirmSignOut, titleVisibility: .visible) {
             Button("Sign out", role: .destructive) { auth.signOut() }
         }
+    }
+
+    /// A song plays when tapped; its "⋯" (a button of its own: both are borderless, so a
+    /// List row doesn't hand one's tap to the other) opens the song menu.
+    private func recentRow(_ track: Track) -> some View {
+        let highlighted: Bool = player.current?.id == track.id
+        return HStack(spacing: 4) {
+            Button { player.play(track, in: player.recent) } label: {
+                TrackRow(track: track, highlighted: highlighted)
+            }
+            .buttonStyle(.borderless)
+            SongMoreButton(track: track)
+        }
+        .songRowActions(track)
     }
 }
 
