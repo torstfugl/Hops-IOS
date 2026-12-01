@@ -10,8 +10,12 @@ final class LyricsModel: ObservableObject {
     }
 
     @Published private(set) var state: State = .loading
-    private var cache: [String: Lyrics] = [:]
-    private var missing: Set<String> = []
+    /// Shared by every lyrics view, so closing and reopening the lyrics (each opening is a
+    /// new view) shows a song's lyrics at once instead of fetching them again.
+    private static var cache: [String: Lyrics] = [:]
+    private static var missing: Set<String> = [] {
+        didSet { if missing.count > 200 { missing.removeAll() } }
+    }
 
     /// The song's length isn't known yet (it is needed to match lyrics): show it loading.
     func waitForDuration() { state = .loading }
@@ -21,8 +25,8 @@ final class LyricsModel: ObservableObject {
 
     /// Shows what is already known about this song's lyrics; false when nothing is yet.
     func showKnown(_ id: String) -> Bool {
-        if let hit = cache[id] { state = .found(hit); return true }
-        if missing.contains(id) { state = .none; return true }
+        if let hit = Self.cache[id] { state = .found(hit); return true }
+        if Self.missing.contains(id) { state = .none; return true }
         return false
     }
 
@@ -33,10 +37,11 @@ final class LyricsModel: ObservableObject {
             let lyrics = try await LyricsService.fetch(track, duration: track.duration ?? duration)
             if Task.isCancelled { return }
             if let lyrics {
-                cache[track.id] = lyrics
+                if Self.cache.count >= 50 { Self.cache.removeAll() }
+                Self.cache[track.id] = lyrics
                 state = .found(lyrics)
             } else {
-                missing.insert(track.id)
+                Self.missing.insert(track.id)
                 state = .none
             }
         } catch {

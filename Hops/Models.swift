@@ -73,7 +73,7 @@ let offlineMessage = "You're offline."
 // MARK: Browsing
 
 /// A page that opens (songs play instead).
-enum Route: Hashable {
+enum Route: Hashable, Codable {
     case album(String)
     case playlist(String)
     case artist(String)
@@ -81,7 +81,7 @@ enum Route: Hashable {
 }
 
 /// The lists under Library once signed in.
-enum LibraryKind: Hashable {
+enum LibraryKind: Hashable, Codable {
     case likedSongs, playlists, albums, artists, history
 
     var title: String {
@@ -106,8 +106,8 @@ enum LibraryKind: Hashable {
 }
 
 /// A square (or round, for artists) card in a shelf.
-struct Card: Hashable {
-    enum Kind: Hashable {
+struct Card: Hashable, Codable {
+    enum Kind: Hashable, Codable {
         case song(Track)
         case route(Route)
     }
@@ -119,22 +119,28 @@ struct Card: Hashable {
 }
 
 /// A titled row on Home or an artist page: cards, or songs shown in columns.
-struct Shelf: Identifiable {
+struct Shelf: Identifiable, Codable {
     let id = UUID()
     var title: String
     var strapline: String?
     var cards: [Card] = []
     var songs: [Track] = []
     var rows = 4
+
+    /// Everything but `id`: a shelf read back from disk gets a new one.
+    private enum CodingKeys: String, CodingKey {
+        case title, strapline, cards, songs, rows
+    }
 }
 
-struct Chip: Hashable {
+struct Chip: Hashable, Codable {
     var title: String
     var params: String?
     var selected: Bool
 }
 
-struct HomePage {
+/// Codable: the last Home feed is kept on disk (HomeCache).
+struct HomePage: Codable {
     var chips: [Chip]
     var shelves: [Shelf]
     var continuation: String?
