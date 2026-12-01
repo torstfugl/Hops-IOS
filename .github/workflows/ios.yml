@@ -2,10 +2,14 @@ name: iOS build
 
 # Builds an unsigned Hops.ipa on a macOS runner. Sign and install it yourself
 # (AltStore, SideStore, Sideloadly or your own developer certificate); see README.md.
+# Manual only (Actions > iOS build > Run workflow), so it doesn't build on every push.
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
+
+# A newer run replaces one still going, so builds never pile up.
+concurrency:
+  group: ios-build
+  cancel-in-progress: true
 
 jobs:
   build:
