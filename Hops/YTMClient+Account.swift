@@ -42,10 +42,14 @@ extension YTMClient {
     }
 
     func like(_ videoId: String) async throws {
+        likeClock += 1
+        likeMarks[videoId] = likeClock
         try await accountWrite("like/like", ["target": ["videoId": videoId]])
     }
 
     func dislike(_ videoId: String) async throws {
+        likeClock += 1
+        likeMarks[videoId] = likeClock
         try await accountWrite("like/dislike", ["target": ["videoId": videoId]])
     }
 
@@ -57,9 +61,10 @@ extension YTMClient {
     @discardableResult
     func removeLike(_ videoId: String) async throws -> String? {
         let account = accountKey
+        let mark = likeClock
         try await accountWrite("like/removelike", ["target": ["videoId": videoId]])
         do {
-            return try await removeOtherHalfLike(videoId, account: account)
+            return try await removeOtherHalfLike(videoId, account: account, mark: mark)
         } catch {
             return nil
         }
@@ -87,14 +92,15 @@ extension YTMClient {
         }
     }
 
-    private func removeOtherHalfLike(_ videoId: String, account: String?) async throws -> String? {
+    private func removeOtherHalfLike(_ videoId: String, account: String?, mark: Int) async throws -> String? {
         guard account != nil, accountKey == account else { return nil }
         let body: [String: Any] = ["videoId": videoId, "isAudioOnly": true, "enablePersistentPlaylistPanel": true]
         let v = try await webCall("next", body, signedIn: true)
         guard let other = Self.otherHalf(v, videoId: videoId) else { return nil }
         // Paced as the desktop's LIKE_GAP.
         try await Task.sleep(nanoseconds: 400_000_000)
-        guard accountKey == account else { return nil }
+        // Either song liked again meanwhile: leave that like alone.
+        guard accountKey == account, (likeMarks[other] ?? 0) <= mark, (likeMarks[videoId] ?? 0) <= mark else { return nil }
         try await accountWrite("like/removelike", ["target": ["videoId": other]])
         return other
     }
@@ -173,6 +179,7 @@ extension YTMClient {
     /// `.alreadyThere`, and none went in. Any other refusal throws `AccountError.rejected`.
     func addToPlaylist(_ playlistId: String, videoIds: [String], duplicates: DuplicatePolicy = .ask) async throws -> PlaylistAddResult {
         try requireAccount()
+        guard !videoIds.isEmpty else { return .added }
         let option = duplicates.dedupeOption
         var actions = [[String: Any]]()
         for videoId in videoIds {
@@ -181,7 +188,7 @@ extension YTMClient {
         }
         let body: [String: Any] = ["playlistId": Self.editableListId(playlistId), "actions": actions]
         // Not `accountWrite`: the duplicates answer is a refusal, and must be read first.
-        let v = try await webCall("browse/edit_playlist", body, retry: false, signedIn: true)
+        let v = try await webCall("browse/edit_playlist", body, retry: false, signedIn: true, resend: false)
         if duplicates == .ask && Self.asksAboutDuplicates(v) { return .alreadyThere }
         if Self.refused(v) { throw AccountError.rejected }
         return .added
@@ -231,7 +238,7 @@ extension YTMClient {
     @discardableResult
     private func accountWrite(_ endpoint: String, _ body: [String: Any]) async throws -> JSON {
         try requireAccount()
-        let v = try await webCall(endpoint, body, retry: false, signedIn: true)
+        let v = try await webCall(endpoint, body, retry: false, signedIn: true, resend: false)
         if Self.refused(v) { throw AccountError.rejected }
         return v
     }

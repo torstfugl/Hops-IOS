@@ -270,10 +270,7 @@ extension YTMClient {
         let names = linked.isEmpty ? h["straplineTextOne"].text : linked.joined(separator: ", ")
         // The album's artist page: the first linked strapline run.
         let straplineRuns = h["straplineTextOne"]["runs"].array
-        var ownerId = linkedArtistId(straplineRuns)
-        if ownerId == nil {
-            ownerId = straplineRuns.compactMap { $0["navigationEndpoint"]["browseEndpoint"]["browseId"].string }.first
-        }
+        let ownerId = linkedArtistId(straplineRuns)
 
         var subtitle: String
         if isAlbum {

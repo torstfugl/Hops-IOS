@@ -3,6 +3,10 @@ import Foundation
 /// YouTube Music's InnerTube API, ported from the desktop app (src/ytmapi.rs for the
 /// web client, src/innertube.rs for the visionOS player that gives plain stream URLs).
 actor YTMClient {
+    /// When each song was last liked or disliked here (a counter, not a time), so unliking a
+    /// song never takes away a like made after it began.
+    var likeMarks: [String: Int] = [:]
+    var likeClock = 0
     static let shared = YTMClient()
 
     private let origin = "https://music.youtube.com"
@@ -40,14 +44,17 @@ actor YTMClient {
 
     /// One request, tried again a few times when the network fails in a way that passes
     /// (right after launch the network may not be up yet).
-    private func send(_ req: URLRequest) async throws -> (Data, URLResponse) {
+    private func send(_ req: URLRequest, resend: Bool = true) async throws -> (Data, URLResponse) {
         let started = Date()
         var attempt = 0
         while true {
             do {
                 return try await http.data(for: req)
             } catch {
-                guard isTransient(error), attempt < Self.backoff.count, !Task.isCancelled,
+                // An account write is never sent twice after the connection dropped: the server
+                // may already have applied it.
+                guard isTransient(error), resend || (error as? URLError)?.code != .networkConnectionLost,
+                      attempt < Self.backoff.count, !Task.isCancelled,
                       Date().timeIntervalSince(started) + Self.backoff[attempt] <= Self.retryWindow else { throw error }
                 try await Task.sleep(nanoseconds: UInt64(Self.backoff[attempt] * 1_000_000_000))
                 attempt += 1
@@ -132,7 +139,7 @@ actor YTMClient {
 
     /// `signedIn`: the call only makes sense as the account (ratings, playlist edits), so
     /// it fails with `AccountError.signInRequired` rather than go out signed out.
-    func webCall(_ endpoint: String, _ body: [String: Any], retry: Bool = true, signedIn: Bool = false) async throws -> JSON {
+    func webCall(_ endpoint: String, _ body: [String: Any], retry: Bool = true, signedIn: Bool = false, resend: Bool = true) async throws -> JSON {
         try await bootstrap()
         let signed = session
         if signedIn && signed == nil { throw AccountError.signInRequired }
@@ -174,18 +181,21 @@ actor YTMClient {
         }
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
-        let (data, resp) = try await send(req)
+        let (data, resp) = try await send(req, resend: resend)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if signed != nil, let answer = resp as? HTTPURLResponse, let url = answer.url { keepCookies(from: answer, url: url) }
         guard (200..<300).contains(status), let json = JSON(data: data) else {
             if signed != nil, status == 401 { onSignedOut?() }
             if retry {
                 try await bootstrap(force: true)
-                return try await webCall(endpoint, body, retry: false, signedIn: signedIn)
+                return try await webCall(endpoint, body, retry: false, signedIn: signedIn, resend: resend)
             }
             throw PlaybackError.network("YouTube Music answered HTTP \(status).")
         }
-        if signed != nil, Self.loggedOut(json) { onSignedOut?() }
+        if signed != nil, Self.loggedOut(json) {
+            onSignedOut?()
+            if signedIn { throw AccountError.signInRequired }
+        }
         return json
     }
 
