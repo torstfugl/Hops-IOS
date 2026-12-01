@@ -785,6 +785,7 @@ final class PlayerService: ObservableObject {
         guard position >= lead else { return }
         // Fresh enough to still be when this song ends (with a margin).
         let remaining = max(0, duration - position)
+        guard remaining + 60 < Self.streamTTL else { return }
         guard cachedStream(next.id, ahead: remaining + 30) == nil else { return }
         if let running = prefetch {
             if running.id == next.id { return }
