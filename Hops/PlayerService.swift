@@ -41,6 +41,16 @@ final class PlayerService: ObservableObject {
     private var itemNotes: [NSObjectProtocol] = []
     /// Watches a stream that stopped coming (see `watchStall`).
     private var stallTask: Task<Void, Never>?
+    /// Watches an item that never becomes ready (see `watchLoad`).
+    private var loadWatch: Task<Void, Never>?
+    /// A seek asked for while the song (or its HLS fallback) was loading: done once it's ready.
+    private var pendingSeek: Double?
+    /// The item `begin` waits on to seek before playing: the status sink leaves the pending
+    /// seek to it.
+    private weak var seekingItem: AVPlayerItem?
+    /// From a load's start until `begin` decides whether to play the new item: Play meanwhile
+    /// only records the wish (the item in the player may be the old, dead one).
+    private var itemPending = false
     /// Keeps the app running in the background while the next song is fetched (see `holdBackground`).
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var timeObserver: Any?
@@ -210,9 +220,11 @@ final class PlayerService: ObservableObject {
 
     func resume() {
         resumeAfterInterruption = false
+        // Still loading (or falling back to HLS): begin() plays it once ready. The item in the
+        // player meanwhile may be the old one, which mustn't play.
+        if current != nil, isLoading, itemPending { setWantsPlayback(true); return }
         if current != nil, player.currentItem == nil || player.currentItem?.status == .failed {
-            // Still loading (or falling back to HLS): it plays once ready (begin() checks
-            // wantsPlayback). A failed item is loaded again instead of "played".
+            // Still loading: it plays once ready. A failed item is loaded again instead of "played".
             if isLoading { setWantsPlayback(true); return }
             start(index: index)
             return
@@ -255,8 +267,15 @@ final class PlayerService: ObservableObject {
         // Show the new position at once, so the seek bar doesn't jump back while AVPlayer seeks.
         position = max(0, seconds)
         clock.position = max(0, seconds)
-        // AVFoundation can throw when seeking an item that isn't ready (or has failed).
-        guard player.currentItem?.status == .readyToPlay else { return }
+        // AVFoundation can throw when seeking an item that isn't ready (or has failed). While
+        // the song loads, the seek waits for it (begin or the status sink applies it).
+        guard player.currentItem?.status == .readyToPlay, !itemPending else {
+            if current != nil {
+                pendingSeek = max(0, seconds)
+                updateNowPlayingTiming()
+            }
+            return
+        }
         let t = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
         player.seek(to: t, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor in
@@ -291,6 +310,8 @@ final class PlayerService: ObservableObject {
         holdBackground()
         update(\.isLoading, true)
         update(\.errorMessage, nil)
+        pendingSeek = nil
+        itemPending = true
         position = 0
         clock.position = 0
         update(\.duration, queue[i].duration ?? 0)
@@ -361,6 +382,11 @@ final class PlayerService: ObservableObject {
                     self.update(\.duration, Self.settle(list: self.current?.duration, stream: self.currentStream?.duration, item: d.isFinite ? d : nil, fallback: self.duration))
                     self.updateNowPlayingInfo()
                     self.watchStall()
+                    // A seek asked for while it loaded (begin applies it itself when it waits).
+                    if self.seekingItem !== item, !self.itemPending, let target = self.pendingSeek {
+                        self.pendingSeek = nil
+                        self.seek(to: target)
+                    }
                 case .failed:
                     self.itemFailed(item.error)
                 default: break
@@ -386,26 +412,35 @@ final class PlayerService: ObservableObject {
             }
         })
 
+        // The HLS fallback goes on mid-song: nothing may play from its start meanwhile.
+        if seconds > 0 { player.pause() }
         player.replaceCurrentItem(with: item)
-        if seconds > 0 {
-            // The HLS fallback goes on where the song stopped: wait until the item is ready
-            // (a failed one is handled by the status sink above).
-            for await status in item.publisher(for: \.status).values {
-                if status != .unknown { break }
-            }
+        watchLoad(item)
+        if seconds > 0 || pendingSeek != nil {
+            // Going on where the song stopped, or where the user scrubbed while it loaded:
+            // wait until the item is ready (a failed one is handled by the status sink above).
+            seekingItem = item
+            for await _ in item.publisher(for: \.status).first(where: { $0 != .unknown }).values {}
             guard !Task.isCancelled, item.status == .readyToPlay else { return }
-            // Stopped at (or past) this stream's end: the song has ended.
+            seekingItem = nil
+            let target = pendingSeek ?? seconds
+            pendingSeek = nil
+            // At (or past) this stream's end: the song has ended.
             let end = item.duration.seconds
-            if end.isFinite, end > 0, seconds >= end - 1 {
+            if target > 0, end.isFinite, end > 0, target >= end - 1 {
                 update(\.isLoading, false)
+                itemPending = false
                 itemEnded()
                 return
             }
-            // A seek that doesn't finish (interrupted by the user's own) just plays from there.
-            _ = await player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
-            guard !Task.isCancelled else { return }
+            if target > 0 {
+                // A seek that doesn't finish (interrupted by the user's own) just plays from there.
+                _ = await player.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+                guard !Task.isCancelled else { return }
+            }
         }
         guard !Task.isCancelled else { return }
+        itemPending = false
         // Paused while it loaded (from the lock screen, say): it stays paused, ready to play.
         guard wantsPlayback else { releaseBackground(); return }
         activateSession()
@@ -420,6 +455,9 @@ final class PlayerService: ObservableObject {
         }
         usingProgressive = false
         update(\.isLoading, true)
+        // The dead item stays in the player until HLS replaces it: it mustn't play meanwhile.
+        player.pause()
+        itemPending = true
         // The old item mustn't report an end or failure while HLS takes over.
         dropItemObservers()
         holdBackground()
@@ -461,6 +499,7 @@ final class PlayerService: ObservableObject {
 
     private func failed(_ error: Error) {
         update(\.isLoading, false)
+        itemPending = false
         failuresInARow += 1
         update(\.errorMessage, error.localizedDescription)
         // Skip an unplayable song, but not forever, and not when the user has paused. Stopping
@@ -524,6 +563,8 @@ final class PlayerService: ObservableObject {
         itemNotes.removeAll()
         stallTask?.cancel()
         stallTask = nil
+        loadWatch?.cancel()
+        loadWatch = nil
     }
 
     /// A stream that stops coming (cut off, a dead connection) can leave AVPlayer waiting for
@@ -537,7 +578,7 @@ final class PlayerService: ObservableObject {
         guard wantsPlayback, player.timeControlStatus == .waitingToPlayAtSpecifiedRate, let item = player.currentItem else { return }
         // Not suspended while it waits with the screen locked.
         holdBackground()
-        let buffered = Self.bufferedEnd(item)
+        let before = Self.loadProgress(item)
         let grace: UInt64 = duration > 0 && position >= duration - 3 ? 3 : 12
         stallTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: grace * 1_000_000_000)
@@ -546,7 +587,7 @@ final class PlayerService: ObservableObject {
                   self.player.currentItem === item,
                   self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate else { return }
             // Data still arriving: a slow network, not a dead stream. Wait again.
-            if Self.bufferedEnd(item) > buffered + 0.5 {
+            if Self.loaded(item, since: before) {
                 self.watchStall()
                 return
             }
@@ -559,9 +600,45 @@ final class PlayerService: ObservableObject {
         }
     }
 
-    /// How far the item has loaded, in seconds into the song.
-    private static func bufferedEnd(_ item: AVPlayerItem) -> Double {
-        item.loadedTimeRanges.map { $0.timeRangeValue.end.seconds }.filter(\.isFinite).max() ?? 0
+    /// How much of the item has loaded: seconds in all, and the end of the loaded range that
+    /// holds the play position (after a seek into a gap, the other ranges don't grow).
+    private static func loadProgress(_ item: AVPlayerItem) -> (total: Double, here: Double) {
+        let now = item.currentTime().seconds
+        var total = 0.0, here = 0.0
+        for value in item.loadedTimeRanges {
+            let range = value.timeRangeValue
+            let length = range.duration.seconds
+            if length.isFinite { total += length }
+            let start = range.start.seconds, end = range.end.seconds
+            if now.isFinite, start.isFinite, end.isFinite, start <= now + 0.5, now <= end + 0.5 { here = max(here, end) }
+        }
+        return (total, here)
+    }
+
+    /// Whether more has loaded than `before`: data is still arriving.
+    private static func loaded(_ item: AVPlayerItem, since before: (total: Double, here: Double)) -> Bool {
+        let now = loadProgress(item)
+        return now.total > before.total + 0.5 || now.here > before.here + 0.5
+    }
+
+    /// An item that never becomes ready (stuck loading, no data arriving) would leave the song
+    /// loading for ever: 20 s on, if nothing more has loaded, it counts as failed. Cancelled
+    /// with the item's observers (a new song or fallback); while the user has paused it only
+    /// keeps watching.
+    private func watchLoad(_ item: AVPlayerItem) {
+        loadWatch?.cancel()
+        let before = Self.loadProgress(item)
+        loadWatch = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            guard let self, !Task.isCancelled, self.player.currentItem === item,
+                  self.isLoading, item.status == .unknown else { return }
+            if !self.wantsPlayback || Self.loaded(item, since: before) {
+                self.watchLoad(item)
+                return
+            }
+            self.loadWatch = nil
+            self.itemFailed(PlaybackError.network("The song didn't load."))
+        }
     }
 
     /// Between songs nothing plays while the next one is fetched, and iOS suspends a
