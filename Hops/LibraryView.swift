@@ -3,6 +3,8 @@ import SwiftUI
 struct LibraryView: View {
     @EnvironmentObject var player: PlayerService
     @EnvironmentObject var auth: AuthService
+    @State private var confirmSignOut = false
+    @State private var confirmClearRecent = false
 
     var body: some View {
         NavigationStack {
@@ -34,7 +36,13 @@ struct LibraryView: View {
                     }
                 }
 
-                if !player.recent.isEmpty {
+                if player.recent.isEmpty {
+                    Section("Recently played") {
+                        Label("Songs you play show up here.", systemImage: "clock.arrow.circlepath")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
                     Section {
                         ForEach(player.recent) { track in
                             Button { player.play(track, in: player.recent) } label: {
@@ -46,14 +54,23 @@ struct LibraryView: View {
                         HStack {
                             Text("Recently played")
                             Spacer()
-                            Button("Clear") { player.clearRecent() }.font(.caption)
+                            Button("Clear") { confirmClearRecent = true }
+                                .font(.caption)
+                                .confirmationDialog("Clear recently played?", isPresented: $confirmClearRecent, titleVisibility: .visible) {
+                                    Button("Clear recently played", role: .destructive) { player.clearRecent() }
+                                } message: {
+                                    Text("The songs under Recently played are removed from this iPhone.")
+                                }
                         }
                     }
                 }
 
                 if auth.signedIn {
                     Section {
-                        Button("Sign out", role: .destructive) { auth.signOut() }
+                        Button("Sign out", role: .destructive) { confirmSignOut = true }
+                            .confirmationDialog("Sign out of YouTube Music?", isPresented: $confirmSignOut, titleVisibility: .visible) {
+                                Button("Sign out", role: .destructive) { auth.signOut() }
+                            }
                     }
                 }
             }
@@ -73,59 +90,91 @@ struct LibraryListView: View {
     var body: some View {
         switch kind {
         case .likedSongs:
-            CollectionView { try await YTMClient.shared.likedSongs() }
-                .navigationTitle(kind.title)
+            CollectionView(title: kind.title) { try await YTMClient.shared.likedSongs() }
         case .history:
-            CollectionView { try await YTMClient.shared.history() }
-                .navigationTitle(kind.title)
+            CollectionView(title: kind.title) { try await YTMClient.shared.history() }
         case .playlists:
-            LibraryCardsView(title: kind.title) { try await YTMClient.shared.libraryPlaylists() }
+            LibraryCardsView(kind: kind) { try await YTMClient.shared.libraryPlaylists() }
         case .albums:
-            LibraryCardsView(title: kind.title) { try await YTMClient.shared.libraryAlbums() }
+            LibraryCardsView(kind: kind) { try await YTMClient.shared.libraryAlbums() }
         case .artists:
-            LibraryCardsView(title: kind.title) { try await YTMClient.shared.libraryArtists() }
+            LibraryCardsView(kind: kind) { try await YTMClient.shared.libraryArtists() }
         }
     }
 }
 
 struct LibraryCardsView: View {
-    let title: String
+    let kind: LibraryKind
     let loader: () async throws -> [Card]
     @State private var cards: [Card]?
     @State private var error: String?
+    /// A pull to refresh that failed: said in a banner, the list already shown stays.
+    @State private var banner: String?
 
     var body: some View {
-        Group {
+        ZStack {
             if let cards {
-                if cards.isEmpty {
-                    Text("Nothing here yet").foregroundStyle(.secondary)
-                } else {
-                    List {
-                        ForEach(Array(cards.enumerated()), id: \.offset) { _, card in
-                            if case .route(let r) = card.kind {
-                                NavigationLink(value: r) { CardRow(card: card) }
-                            }
+                // A List even when empty, so an empty library can still be pulled to refresh.
+                List {
+                    if cards.isEmpty {
+                        EmptyStateView(icon: kind.icon, title: "No \(kind.title.lowercased()) yet", message: emptyHint)
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                    ForEach(Array(cards.enumerated()), id: \.offset) { _, card in
+                        if case .route(let r) = card.kind {
+                            NavigationLink(value: r) { CardRow(card: card) }
                         }
                     }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
                 }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .refreshable { await refresh() }
+                .transition(.opacity)
             } else if let error {
                 ErrorView(message: error) { Task { await load() } }
             } else {
-                ProgressView()
+                ListSkeleton(round: kind == .artists).transition(.opacity)
             }
         }
+        .animation(.easeInOut(duration: 0.25), value: cards == nil)
+        .inlineBanner($banner)
         .bottomBarInset()
         .background(AmbientTint())
-        .navigationTitle(title)
+        .navigationTitle(kind.title)
         .navigationBarTitleDisplayMode(.inline)
         .task { if cards == nil { await load() } }
     }
 
+    private var emptyHint: String {
+        switch kind {
+        case .playlists: return "Playlists you make or save on YouTube Music show up here."
+        case .albums: return "Albums you add to your library on YouTube Music show up here."
+        case .artists: return "Artists you subscribe to on YouTube Music show up here."
+        case .likedSongs, .history: return "Pull down to check again."
+        }
+    }
+
+    /// Loads the list, or reloads it keeping the current one on screen until the new one arrives.
     private func load() async {
-        error = nil
-        do { cards = try await loader() }
-        catch { if !isCancellation(error) { self.error = error.localizedDescription } }
+        if cards == nil { error = nil }
+        do {
+            let loaded = try await loader()
+            cards = loaded
+            error = nil
+        } catch {
+            if isCancellation(error) { return }
+            if cards == nil {
+                self.error = friendlyMessage(error)
+            } else {
+                banner = "Couldn't refresh. " + friendlyMessage(error)
+                Haptics.failure()
+            }
+        }
+    }
+
+    /// Pull to refresh, in its own task so a redraw of the list can't cancel it halfway.
+    private func refresh() async {
+        await Task { await load() }.value
     }
 }
