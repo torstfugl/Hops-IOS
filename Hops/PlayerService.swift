@@ -37,7 +37,12 @@ final class PlayerService: ObservableObject {
     private var loadTask: Task<Void, Never>?
     private var statusObservers = Set<AnyCancellable>()
     private var itemObservers = Set<AnyCancellable>()
-    private var endObserver: NSObjectProtocol?
+    /// The current item's notifications (its end, a failure mid-song).
+    private var itemNotes: [NSObjectProtocol] = []
+    /// Watches a stream that stopped coming (see `watchStall`).
+    private var stallTask: Task<Void, Never>?
+    /// Keeps the app running in the background while the next song is fetched (see `holdBackground`).
+    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var timeObserver: Any?
     private var usingProgressive = false
     private var currentStream: ResolvedStream?
@@ -226,6 +231,7 @@ final class PlayerService: ObservableObject {
         setWantsPlayback(false)
         resumeAfterInterruption = false
         player.pause()
+        releaseBackground()
         releaseDuckingSoon()
     }
 
@@ -273,8 +279,8 @@ final class PlayerService: ObservableObject {
         setWantsPlayback(play)
         if play { resumeAfterInterruption = false }
         // The old item's observers go with it: a late failure of it mustn't act on this song.
-        itemObservers.removeAll()
-        if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
+        dropItemObservers()
+        holdBackground()
         isLoading = true
         errorMessage = nil
         position = 0
@@ -334,8 +340,7 @@ final class PlayerService: ObservableObject {
         // "AVURLAssetHTTPHeaderFieldsKey" is the long-standing (undocumented) option for request headers.
         let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": ["User-Agent": ua]])
         let item = AVPlayerItem(asset: asset)
-        itemObservers.removeAll()
-        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        dropItemObservers()
 
         item.publisher(for: \.status)
             .receive(on: DispatchQueue.main)
@@ -348,6 +353,7 @@ final class PlayerService: ObservableObject {
                     let d = item.duration.seconds
                     self.duration = Self.settle(list: self.current?.duration, stream: self.currentStream?.duration, item: d.isFinite ? d : nil, fallback: self.duration)
                     self.updateNowPlayingInfo()
+                    self.watchStall()
                 case .failed:
                     self.itemFailed(item.error)
                 default: break
@@ -355,19 +361,39 @@ final class PlayerService: ObservableObject {
             }
             .store(in: &itemObservers)
 
-        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self, weak item] _ in
+        let nc = NotificationCenter.default
+        itemNotes.append(nc.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self, weak item] _ in
             Task { @MainActor in
-                // Only for the item still in the player: a Next handled meanwhile has moved on.
-                guard let self, let item, self.player.currentItem === item else { return }
+                // Only for the item still in the player (a Next handled meanwhile has moved on)
+                // and not while it is being replaced (the HLS fallback).
+                guard let self, let item, self.player.currentItem === item, !self.isLoading else { return }
                 self.itemEnded()
             }
-        }
+        })
+        // A network failure mid-song is reported here only (the item's status can stay ready).
+        itemNotes.append(nc.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self, weak item] note in
+            let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+            Task { @MainActor in
+                guard let self, let item, self.player.currentItem === item, !self.isLoading else { return }
+                self.itemFailed(error ?? PlaybackError.noStream)
+            }
+        })
 
         player.replaceCurrentItem(with: item)
-        if seconds > 0 { _ = await player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600)) }
+        if seconds > 0 {
+            let reached = await player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
+            guard !Task.isCancelled else { return }
+            // The fallback couldn't go where the song stopped (past the stream's end, say):
+            // take the song as ended rather than sit there.
+            if !reached {
+                isLoading = false
+                itemEnded()
+                return
+            }
+        }
         guard !Task.isCancelled else { return }
         // Paused while it loaded (from the lock screen, say): it stays paused, ready to play.
-        guard wantsPlayback else { return }
+        guard wantsPlayback else { releaseBackground(); return }
         activateSession()
         player.play()
     }
@@ -380,6 +406,9 @@ final class PlayerService: ObservableObject {
         }
         usingProgressive = false
         isLoading = true
+        // The old item mustn't report an end or failure while HLS takes over.
+        dropItemObservers()
+        holdBackground()
         loadTask?.cancel()
         loadTask = Task { [weak self] in
             do {
@@ -404,8 +433,12 @@ final class PlayerService: ObservableObject {
     }
 
     private func itemEnded() {
-        // Cut off early on the progressive stream: carry on over HLS where it stopped.
-        if usingProgressive, duration > 10, position < duration - 5, currentStream?.hlsManifest != nil {
+        // Cut off early on the progressive stream: carry on over HLS where it stopped. Judged by
+        // YouTube's or the list's length only: AVPlayer's can be far too long (7:00 for a 3:00
+        // song), which would send a song that really ended to HLS at its end. After one
+        // fallback `usingProgressive` is false, so the next end always advances.
+        let length = currentStream?.duration ?? current?.duration ?? 0
+        if usingProgressive, length > 10, position < length - 5, currentStream?.hlsManifest != nil {
             fallBackToHLS(at: position)
             return
         }
@@ -419,8 +452,9 @@ final class PlayerService: ObservableObject {
         // Skip an unplayable song, but not forever, and not when the user has paused. Stopping
         // here also hands back the other app's volume and keeps an interruption's end from
         // restarting this song.
-        if wantsPlayback, failuresInARow < 3, queue.indices.contains(index + 1) {
-            start(index: index + 1)
+        if wantsPlayback, failuresInARow < 3 {
+            // On as if it had ended: the last song goes on to autoplay or repeat, not a stop.
+            advance(auto: true)
         } else {
             failuresInARow = 0
             // A load that failed during a call: the call's end still resumes (trying it again).
@@ -445,11 +479,19 @@ final class PlayerService: ObservableObject {
             // top-up's fetch if one is already running).
             let generation = queueGeneration
             let fetch = radioTask(after: last)
+            holdBackground()
             Task { [weak self] in
                 await fetch.value
                 guard let self else { return }
                 // Something else was chosen meanwhile: that wins.
                 guard self.queueGeneration == generation, self.current?.id == last.id else { return }
+                if !self.queue.indices.contains(self.index + 1) {
+                    // Nothing came (a network blip, say): one more try before stopping.
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    guard self.queueGeneration == generation, self.current?.id == last.id else { return }
+                    await self.radioTask(after: last).value
+                    guard self.queueGeneration == generation, self.current?.id == last.id else { return }
+                }
                 // Paused while waiting (headphones out, Siri): the next song is made ready, not played.
                 if self.queue.indices.contains(self.index + 1) { self.start(index: self.index + 1, play: self.wantsPlayback) }
                 else { self.pause(); self.seek(to: 0) }
@@ -458,6 +500,56 @@ final class PlayerService: ObservableObject {
             pause()
             seek(to: 0)
         }
+    }
+
+    /// Stop listening to the item in the player: what it reports later mustn't act on what follows.
+    private func dropItemObservers() {
+        itemObservers.removeAll()
+        for note in itemNotes { NotificationCenter.default.removeObserver(note) }
+        itemNotes.removeAll()
+        stallTask?.cancel()
+        stallTask = nil
+    }
+
+    /// A stream that stops coming (cut off, a dead connection) can leave AVPlayer waiting for
+    /// data for ever, reporting neither an end nor a failure. Still waiting after a while (3 s
+    /// near the song's end, else 12 s: longer than buffering after a seek or a network blip),
+    /// the song is taken as ended near its end, else as failed (on to HLS, else the next song).
+    /// Re-armed on every change of the player's state; a pause or a new song cancels it.
+    private func watchStall() {
+        stallTask?.cancel()
+        stallTask = nil
+        guard wantsPlayback, player.timeControlStatus == .waitingToPlayAtSpecifiedRate, let item = player.currentItem else { return }
+        let grace: UInt64 = duration > 0 && position >= duration - 3 ? 3 : 12
+        stallTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: grace * 1_000_000_000)
+            // Still loading (the first time, or HLS taking over) is the load's to settle.
+            guard let self, !Task.isCancelled, self.wantsPlayback, !self.isLoading,
+                  self.player.currentItem === item,
+                  self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate else { return }
+            self.stallTask = nil
+            if self.duration > 0, self.position >= self.duration - 3 {
+                self.itemEnded()
+            } else {
+                self.itemFailed(PlaybackError.network("The song stopped loading."))
+            }
+        }
+    }
+
+    /// Between songs nothing plays while the next one is fetched, and iOS suspends a
+    /// background app that plays nothing: a background task keeps Hops running from the end
+    /// of one song until the next one plays (or playback stops).
+    private func holdBackground() {
+        guard backgroundTask == .invalid else { return }
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Next song") { [weak self] in
+            self?.releaseBackground()
+        }
+    }
+
+    private func releaseBackground() {
+        guard backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
     }
 
     /// Settings › Playback › Autoplay (on by default).
@@ -519,8 +611,12 @@ final class PlayerService: ObservableObject {
             .sink { [weak self] status in
                 guard let self else { return }
                 self.isPlaying = status == .playing
-                if status == .playing { self.isLoading = false }
+                if status == .playing {
+                    self.isLoading = false
+                    self.releaseBackground()
+                }
                 self.updateNowPlayingTiming()
+                self.watchStall()
             }
             .store(in: &statusObservers)
 
