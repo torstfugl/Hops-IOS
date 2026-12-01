@@ -265,18 +265,20 @@ extension YTMClient {
             subtitle = [owner, h["secondSubtitle"].text].filter { !$0.isEmpty }.joined(separator: " • ")
         }
 
-        // Rows: an album's songs sit in one or more shelves; a playlist's in the first.
+        // Rows: an album's songs sit in one or more shelves; a playlist's in the first section
+        // only (as src/ytm.rs reads it), so an empty playlist doesn't take a later suggestions
+        // shelf for its songs.
         var rows = [JSON]()
         var token: String?
-        for section in two["secondaryContents"]["sectionListRenderer"]["contents"].array {
+        let sections = two["secondaryContents"]["sectionListRenderer"]["contents"].array
+        let songSections = isAlbum ? sections : Array(sections.prefix(1))
+        for section in songSections {
             let playlistShelf = section["musicPlaylistShelfRenderer"]
             let shelf = playlistShelf.exists ? playlistShelf : section["musicShelfRenderer"]
             guard shelf.exists else { continue }
             let items = shelf["contents"].array
             rows.append(contentsOf: items)
             token = token ?? itemToken(items) ?? continuation(shelf)
-            // A playlist's songs are all in its first shelf (as src/ytm.rs reads it).
-            if !isAlbum { break }
         }
         var tracks = rows.compactMap { listItem($0["musicResponsiveListItemRenderer"]) }
         if isAlbum {
