@@ -312,6 +312,10 @@ struct MiniPlayer: View {
     @State private var slideX: CGFloat = 0
     /// A skip's slide is running: new drags are ignored until it is done.
     @State private var skipping = false
+    /// The axis the current drag locked to, kept where `onEnded` can read it (the gesture
+    /// state may already be reset there). Keyed by the drag's start point, so a lock left by a
+    /// cancelled drag (which never reaches `onEnded`) is recognised and ignored.
+    @State private var lock: PillLock?
 
     var body: some View {
         if let track = player.current {
@@ -428,17 +432,27 @@ struct MiniPlayer: View {
                     state.y = dy < 0 ? dy * 0.35 : dy * 0.1
                 }
             }
+            .onChanged { value in
+                guard !skipping, lock?.start != value.startLocation else { return }
+                let t = value.translation
+                // The same first value `.updating` locks its axis on, so the two agree.
+                lock = PillLock(start: value.startLocation, axis: abs(t.width) > abs(t.height) ? Axis.horizontal : Axis.vertical)
+            }
             .onEnded { value in
+                let axis: Axis? = lock?.start == value.startLocation ? lock?.axis : nil
+                lock = nil
                 if skipping { return }
                 let dx = value.translation.width, dy = value.translation.height
                 let px = value.predictedEndTranslation.width, py = value.predictedEndTranslation.height
                 // Both the drag and the release must point the same way: a flick back cancels.
                 let draggedUp: Bool = dy < -40 && abs(dy) > 1.5 * abs(dx) && py < 0
                 let flungUpFast: Bool = py < -120 && abs(py) > 1.5 * abs(px) && dy < 0
-                let flungUp: Bool = draggedUp || flungUpFast
+                // Only in the direction the drag locked to: a vertical drag that wanders sideways
+                // doesn't skip, a sideways one that ends steeply upward doesn't open.
+                let flungUp: Bool = axis == Axis.vertical && (draggedUp || flungUpFast)
                 let sameWay: Bool = (dx < 0) == (px < 0)
                 let farEnough: Bool = abs(dx) > 70 || abs(px) > 160
-                let sideways: Bool = abs(dx) > abs(dy) && sameWay && farEnough
+                let sideways: Bool = axis == Axis.horizontal && sameWay && farEnough
                 if flungUp {
                     Haptics.impact(.light)
                     open()
@@ -472,6 +486,12 @@ struct MiniPlayer: View {
             skipping = false
         }
     }
+}
+
+/// Where the mini player's drag started and the axis it locked to.
+private struct PillLock {
+    var start: CGPoint
+    var axis: Axis
 }
 
 /// The mini player's live drag: the axis it was locked to at the first change, and the offset.
