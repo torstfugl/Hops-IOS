@@ -68,7 +68,7 @@ struct HomeView: View {
                             .background(on ? Color.accentColor : Color.secondary.opacity(0.18), in: Capsule())
                             .foregroundStyle(on ? theme.onAccent : Color.primary)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressableStyle(scale: 0.94))
                 }
             }
             .padding(.horizontal, 16)

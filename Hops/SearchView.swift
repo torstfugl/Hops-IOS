@@ -74,7 +74,7 @@ struct SearchView: View {
                             .background(filter == f ? Color.accentColor : Color.secondary.opacity(0.18), in: Capsule())
                             .foregroundStyle(filter == f ? theme.onAccent : Color.primary)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressableStyle(scale: 0.94))
                 }
             }
             .padding(.horizontal, 16).padding(.bottom, 8)

@@ -68,7 +68,7 @@ struct ArtistView: View {
                 Button { player.play(t, in: page.top) } label: {
                     TrackRow(track: t, highlighted: player.current?.id == t.id).padding(.horizontal, 16)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressableStyle(scale: 0.98))
             }
         }
     }

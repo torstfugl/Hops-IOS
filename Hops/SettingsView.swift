@@ -12,7 +12,9 @@ struct SettingsView: View {
     @AppStorage("autoHideControls") private var autoHideControls = true
     @AppStorage("seekKnobAlways") private var seekKnobAlways = false
     @AppStorage("perfOverlay") private var perfOverlay = false
+    @AppStorage("hapticsEnabled") private var hapticsEnabled = true
     @State private var confirmSignOut = false
+    @State private var confirmClearRecent = false
 
     var body: some View {
         NavigationStack {
@@ -33,7 +35,10 @@ struct SettingsView: View {
                 Section("Accent colour") {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 5), spacing: 14) {
                         ForEach(AccentChoice.allCases.filter { $0 != .custom }) { choice in
-                            Button { theme.choice = choice } label: {
+                            Button {
+                                if theme.choice != choice { Haptics.selection() }
+                                theme.choice = choice
+                            } label: {
                                 VStack(spacing: 5) {
                                     swatch(choice)
                                         .frame(width: 34, height: 34)
@@ -67,6 +72,7 @@ struct SettingsView: View {
 
                 Section {
                     Toggle("Autoplay similar songs", isOn: $autoplay)
+                    Toggle("Haptics", isOn: $hapticsEnabled)
                     Picker("Other apps' audio", selection: $audioMode) {
                         Text("Pause it").tag("pause")
                         Text("Play together").tag("mix")
@@ -79,7 +85,12 @@ struct SettingsView: View {
                 }
 
                 Section("Privacy") {
-                    Button("Clear recently played") { player.clearRecent() }
+                    Button("Clear recently played") { confirmClearRecent = true }
+                        .confirmationDialog("Clear recently played?", isPresented: $confirmClearRecent, titleVisibility: .visible) {
+                            Button("Clear recently played", role: .destructive) { player.clearRecent() }
+                        } message: {
+                            Text("The songs under Library › Recently played are removed from this iPhone.")
+                        }
                     Button("Clear search history") { UserDefaults.standard.removeObject(forKey: "recentSearches") }
                 }
 

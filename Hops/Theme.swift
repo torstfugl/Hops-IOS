@@ -213,6 +213,37 @@ private struct AccentButtonBody: View {
             .foregroundColor(theme.onAccent)
             .background(theme.accent, in: Capsule())
             .opacity(configuration.isPressed ? 0.75 : 1)
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
+    }
+}
+
+/// Press feedback for things you tap outside a List: cards, shelf songs, chips, the tab bar,
+/// the player's buttons. While pressed the label shrinks a little and dims, then springs back.
+/// Works on a NavigationLink outside a List and inside a horizontal ScrollView (the scroll
+/// view delays the press a moment, so a swipe through a card doesn't flash it).
+struct PressableStyle: ButtonStyle {
+    var scale: CGFloat = 0.97
+
+    func makeBody(configuration: ButtonStyleConfiguration) -> some View {
+        PressableBody(configuration: configuration, scale: scale)
+    }
+}
+
+private struct PressableBody: View {
+    let configuration: ButtonStyleConfiguration
+    let scale: CGFloat
+
+    private var pressed: Bool { configuration.isPressed }
+    private var shownScale: CGFloat { pressed ? scale : 1 }
+    private var shownOpacity: Double { pressed ? 0.7 : 1 }
+
+    var body: some View {
+        configuration.label
+            .contentShape(Rectangle())
+            .scaleEffect(shownScale)
+            .opacity(shownOpacity)
+            .animation(.spring(response: 0.25, dampingFraction: 0.7), value: pressed)
     }
 }
 
@@ -243,13 +274,18 @@ private struct AccentToggleBody: View {
                     .shadow(color: .black.opacity(0.2), radius: 2, y: 1)
             }
             .animation(.spring(response: 0.3, dampingFraction: 0.8), value: configuration.isOn)
-            .onTapGesture { configuration.isOn.toggle() }
+            .onTapGesture { flip() }
         }
         // Drawn by hand, so tell VoiceOver what the system switch would: a button that's on or off.
         .accessibilityElement(children: .combine)
         .accessibilityValue(configuration.isOn ? "On" : "Off")
         .accessibilityAddTraits(.isButton)
-        .accessibilityAction { configuration.isOn.toggle() }
+        .accessibilityAction { flip() }
+    }
+
+    private func flip() {
+        configuration.isOn.toggle()
+        Haptics.selection()
     }
 }
 
