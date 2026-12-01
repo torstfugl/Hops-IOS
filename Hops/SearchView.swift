@@ -27,7 +27,8 @@ struct SearchView: View {
             .task(id: text) { await loadSuggestions() }
             .onChange(of: focused) { isFocused in
                 ui.searching = isFocused
-                if isFocused { Task { await loadSuggestions() } }
+                // Settings can clear the history while this tab keeps its old copy.
+                if isFocused { recents = Self.loadRecents(); Task { await loadSuggestions() } }
             }
             .onDisappear { ui.searching = false }
         }
@@ -163,12 +164,21 @@ struct SearchView: View {
     }
 
     private func runSearch() async {
-        guard !submitted.isEmpty else { return }
+        let query = submitted, chosen = filter
+        guard !query.isEmpty else { return }
         loading = true
         error = nil
-        defer { loading = false }
-        do { rows = try await YTMClient.shared.search(submitted, filter: filter) }
-        catch { rows = []; self.error = error.localizedDescription }
+        do {
+            let found = try await YTMClient.shared.search(query, filter: chosen)
+            // A newer search (another filter or query) has started: its answer wins.
+            guard query == submitted, chosen == filter else { return }
+            rows = found
+        } catch {
+            guard query == submitted, chosen == filter else { return }
+            rows = []
+            if !isCancellation(error) { self.error = error.localizedDescription }
+        }
+        loading = false
     }
 
     private func loadSuggestions() async {

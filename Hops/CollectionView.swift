@@ -79,7 +79,7 @@ struct CollectionView: View {
         do {
             collection = try await loader()
         } catch {
-            self.error = error.localizedDescription
+            if !isCancellation(error) { self.error = error.localizedDescription }
         }
     }
 }

@@ -9,11 +9,13 @@ final class AuthService: ObservableObject {
     /// YouTube answered as signed out: the session was revoked or has expired.
     @Published var expired = false
     @Published var showSignIn = false
+    /// Hands the saved session to the client at launch; requests wait for it (`whenReady`).
+    private var restore: Task<Void, Never>?
 
     init() {
         let saved = Keychain.load().flatMap { try? JSONDecoder().decode(Session.self, from: $0) }
         signedIn = saved != nil
-        Task { [weak self] in
+        restore = Task { [weak self] in
             await YTMClient.shared.setHandlers(
                 changed: { session in
                     // Google replaced some cookies: keep the new ones.
@@ -24,8 +26,14 @@ final class AuthService: ObservableObject {
                 }
             )
             await YTMClient.shared.setSession(saved)
-            self?.epoch += 1
         }
+    }
+
+    /// Returns once the saved session (if any) is in place, so the first requests after
+    /// launch go out signed in. Launch doesn't change `epoch`: that would restart, and
+    /// cancel, the pages already loading.
+    func whenReady() async {
+        await restore?.value
     }
 
     /// `cookie`: the youtube.com `Cookie` header the sign-in page ended with.
@@ -45,7 +53,8 @@ final class AuthService: ObservableObject {
         Keychain.delete()
         signedIn = false
         expired = false
+        // Pages reloading for the new epoch wait for this, so they load signed out.
+        restore = Task { await YTMClient.shared.setSession(nil) }
         epoch += 1
-        Task { await YTMClient.shared.setSession(nil) }
     }
 }

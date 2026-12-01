@@ -75,6 +75,6 @@ struct ArtistView: View {
     private func load() async {
         error = nil
         do { page = try await YTMClient.shared.artist(id) }
-        catch { self.error = error.localizedDescription }
+        catch { if !isCancellation(error) { self.error = error.localizedDescription } }
     }
 }

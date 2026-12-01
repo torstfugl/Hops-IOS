@@ -18,6 +18,8 @@ struct HomeView: View {
     /// Chip pages being fetched (a tap, a refresh or the background prefetch).
     @State private var inFlight: Set<String> = []
     @State private var error: String?
+    /// Bumped by every reload, so that fetches from before it don't write over the new state.
+    @State private var generation = 0
 
     /// The page for the chosen chip isn't here yet: placeholders stand in for it.
     private var waiting: Bool { inFlight.contains(selected) && cache[selected] == nil }
@@ -78,14 +80,19 @@ struct HomeView: View {
         key.isEmpty ? nil : chips.first { $0.title == key }?.params
     }
 
-    /// Start over (first open, signing in or out).
+    /// Start over (first open, signing in or out). Fetches still running from before
+    /// belong to an older generation and write nothing when they finish.
     private func reload() async {
+        generation += 1
         cache = [:]
         chips = []
         shown = nil
         error = nil
         selected = ""
-        await fetch("", nil)
+        inFlight = []
+        await auth.whenReady()
+        if Task.isCancelled { return }
+        await fetch("", nil, retries: 1)
         await prefetchChips()
     }
 
@@ -114,26 +121,44 @@ struct HomeView: View {
         }
     }
 
-    private func fetch(_ key: String, _ params: String?) async {
+    /// Load a chip's page ("" is the plain feed). `retries`: how many times to try again,
+    /// placeholders still showing, before an error is shown.
+    private func fetch(_ key: String, _ params: String?, retries: Int = 0) async {
         guard !inFlight.contains(key) else { return }
+        let gen = generation
         inFlight.insert(key)
-        defer { inFlight.remove(key) }
-        do {
-            let page = try await YTMClient.shared.home(params: params)
-            cache[key] = Cached(page: page, at: Date())
-            if key.isEmpty && !page.chips.isEmpty { chips = page.chips }
-            if selected == key { withAnimation(.easeOut(duration: 0.3)) { shown = page }; error = nil }
-        } catch {
-            if selected == key && shown == nil { self.error = error.localizedDescription }
+        defer { if gen == generation { inFlight.remove(key) } }
+        var retriesLeft = retries
+        while true {
+            do {
+                let page = try await YTMClient.shared.home(params: params)
+                guard gen == generation else { return }
+                cache[key] = Cached(page: page, at: Date())
+                if key.isEmpty && !page.chips.isEmpty { chips = page.chips }
+                if selected == key { withAnimation(.easeOut(duration: 0.3)) { shown = page }; error = nil }
+                return
+            } catch {
+                // Cancelled (a reload replaced this one): not a failure, show nothing.
+                guard gen == generation, !isCancellation(error) else { return }
+                if retriesLeft > 0 {
+                    retriesLeft -= 1
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    if Task.isCancelled || gen != generation { return }
+                    continue
+                }
+                if selected == key && shown == nil { self.error = error.localizedDescription }
+                return
+            }
         }
     }
 
     private func loadMore() async {
         guard let token = shown?.continuation else { return }
         let key = selected
+        let gen = generation
         do {
             let more = try await YTMClient.shared.homeMore(token)
-            guard selected == key else { return }
+            guard gen == generation, selected == key else { return }
             shown?.shelves.append(contentsOf: more.shelves)
             shown?.continuation = more.continuation
             if var c = cache[key] {
@@ -141,6 +166,8 @@ struct HomeView: View {
                 cache[key] = c
             }
         } catch {
+            // Cancelled when the chip changed: the page shown now is another one, keep its token.
+            guard !isCancellation(error), gen == generation, selected == key else { return }
             shown?.continuation = nil
         }
     }

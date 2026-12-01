@@ -26,7 +26,26 @@ actor YTMClient {
         c.httpCookieStorage = nil
         c.httpShouldSetCookies = false
         c.timeoutIntervalForRequest = 20
+        // Right after launch the network may not be up yet: wait for it rather than fail.
+        c.waitsForConnectivity = true
+        c.timeoutIntervalForResource = 45
         http = URLSession(configuration: c)
+    }
+
+    private static let backoff: [Double] = [0.4, 1.0, 2.5]
+
+    /// One request, tried again a few times when the network fails in a way that passes.
+    private func send(_ req: URLRequest) async throws -> (Data, URLResponse) {
+        var attempt = 0
+        while true {
+            do {
+                return try await http.data(for: req)
+            } catch {
+                guard isTransient(error), attempt < Self.backoff.count, !Task.isCancelled else { throw error }
+                try await Task.sleep(nanoseconds: UInt64(Self.backoff[attempt] * 1_000_000_000))
+                attempt += 1
+            }
+        }
     }
 
     var userAgentForPlayback: String { playerUA }
@@ -45,7 +64,7 @@ actor YTMClient {
         var req = URLRequest(url: URL(string: "https://www.youtube.com/results?search_query=")!)
         req.setValue(webUA, forHTTPHeaderField: "User-Agent")
         req.setValue(cookie, forHTTPHeaderField: "Cookie")
-        let (data, _) = try await http.data(for: req)
+        let (data, _) = try await send(req)
         let html = String(decoding: data, as: UTF8.self)
         guard html.contains("\"USER_SESSION_ID\":\"") else {
             throw PlaybackError.network("YouTube didn't recognise a signed-in session. Try again.")
@@ -75,7 +94,7 @@ actor YTMClient {
         var req = URLRequest(url: URL(string: origin)!)
         req.setValue(webUA, forHTTPHeaderField: "User-Agent")
         req.setValue(consent, forHTTPHeaderField: "Cookie")
-        let (data, resp) = try await http.data(for: req)
+        let (data, resp) = try await send(req)
         let html = String(decoding: data, as: UTF8.self)
 
         var fromCookie: String?
@@ -138,7 +157,7 @@ actor YTMClient {
         }
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
-        let (data, resp) = try await http.data(for: req)
+        let (data, resp) = try await send(req)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if signed != nil, let answer = resp as? HTTPURLResponse, let url = answer.url { keepCookies(from: answer, url: url) }
         guard (200..<300).contains(status), let json = JSON(data: data) else {
@@ -234,7 +253,7 @@ actor YTMClient {
         req.setValue("https://www.youtube.com", forHTTPHeaderField: "Origin")
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, resp) = try await http.data(for: req)
+        let (data, resp) = try await send(req)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status), let v = JSON(data: data) else {
             throw PlaybackError.network("YouTube answered HTTP \(status).")
@@ -257,7 +276,7 @@ actor YTMClient {
     func hlsAudioPlaylist(_ manifest: URL) async throws -> URL {
         var req = URLRequest(url: manifest)
         req.setValue(playerUA, forHTTPHeaderField: "User-Agent")
-        let (data, _) = try await http.data(for: req)
+        let (data, _) = try await send(req)
         let master = String(decoding: data, as: UTF8.self)
         for line in master.split(separator: "\n") where line.hasPrefix("#EXT-X-MEDIA:") && line.contains("TYPE=AUDIO") && line.contains("GROUP-ID=\"234\"") {
             if let uri = between(String(line), "URI=\"", "\""), let url = URL(string: uri, relativeTo: manifest) {

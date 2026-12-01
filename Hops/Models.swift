@@ -36,6 +36,21 @@ enum PlaybackError: LocalizedError {
     }
 }
 
+/// The request was cancelled (its view went away, or a newer request replaced it): nothing
+/// went wrong, so there is nothing to show or retry.
+func isCancellation(_ error: Error) -> Bool {
+    if error is CancellationError { return true }
+    return (error as? URLError)?.code == .cancelled
+}
+
+/// A network failure that tends to pass in a moment (right after launch, a VPN coming up,
+/// a Wi-Fi to cellular handover), worth trying again.
+func isTransient(_ error: Error) -> Bool {
+    guard let code = (error as? URLError)?.code else { return false }
+    let passing: [URLError.Code] = [.notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .timedOut]
+    return passing.contains(code)
+}
+
 // MARK: Browsing
 
 /// A page that opens (songs play instead).

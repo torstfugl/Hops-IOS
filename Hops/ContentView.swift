@@ -320,7 +320,7 @@ struct ErrorView: View {
     let retry: () -> Void
     var body: some View {
         VStack(spacing: 12) {
-            Image(systemName: "wifi.exclamationmark").font(.largeTitle).foregroundStyle(.secondary)
+            Image(systemName: "exclamationmark.triangle").font(.largeTitle).foregroundStyle(.secondary)
             Text(message).multilineTextAlignment(.center).foregroundStyle(.secondary)
             Button("Retry", action: retry).buttonStyle(.bordered)
         }

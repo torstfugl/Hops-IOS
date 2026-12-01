@@ -124,6 +124,6 @@ struct LibraryCardsView: View {
     private func load() async {
         error = nil
         do { cards = try await loader() }
-        catch { self.error = error.localizedDescription }
+        catch { if !isCancellation(error) { self.error = error.localizedDescription } }
     }
 }

@@ -219,6 +219,8 @@ enum LyricsService {
     private static let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
         c.timeoutIntervalForRequest = 12
+        c.waitsForConnectivity = true
+        c.timeoutIntervalForResource = 30
         return URLSession(configuration: c)
     }()
 
