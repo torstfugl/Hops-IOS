@@ -13,23 +13,70 @@ enum AccentChoice: String, CaseIterable, Identifiable {
         switch self {
         case .art: return "Album art"
         case .custom: return "Custom"
+        // Shown dark in light mode (see AccentPalette): "white" would be wrong there.
+        case .white: return "Mono"
         default: return rawValue.capitalized
         }
     }
 
-    var preset: Color? {
+    /// The colour as picked (the dark-mode look).
+    var presetUIColor: UIColor? {
         switch self {
-        case .white: return Color.white
-        case .red: return Color(red: 1.0, green: 0.306, blue: 0.271)
-        case .orange: return Color(red: 1.0, green: 0.58, blue: 0.2)
-        case .yellow: return Color(red: 1.0, green: 0.82, blue: 0.25)
-        case .green: return Color(red: 0.3, green: 0.82, blue: 0.5)
-        case .teal: return Color(red: 0.25, green: 0.78, blue: 0.82)
-        case .blue: return Color(red: 0.32, green: 0.56, blue: 1.0)
-        case .purple: return Color(red: 0.62, green: 0.4, blue: 1.0)
-        case .pink: return Color(red: 1.0, green: 0.42, blue: 0.68)
+        case .white: return UIColor.white
+        case .red: return UIColor(red: 1.0, green: 0.306, blue: 0.271, alpha: 1)
+        case .orange: return UIColor(red: 1.0, green: 0.58, blue: 0.2, alpha: 1)
+        case .yellow: return UIColor(red: 1.0, green: 0.82, blue: 0.25, alpha: 1)
+        case .green: return UIColor(red: 0.3, green: 0.82, blue: 0.5, alpha: 1)
+        case .teal: return UIColor(red: 0.25, green: 0.78, blue: 0.82, alpha: 1)
+        case .blue: return UIColor(red: 0.32, green: 0.56, blue: 1.0, alpha: 1)
+        case .purple: return UIColor(red: 0.62, green: 0.4, blue: 1.0, alpha: 1)
+        case .pink: return UIColor(red: 1.0, green: 0.42, blue: 0.68, alpha: 1)
         case .art, .custom: return nil
         }
+    }
+
+    /// The colour as the app shows it: the same in dark mode, darkened in light mode when
+    /// it is too pale to read on white (the swatches in Settings show it so).
+    var preset: Color? {
+        presetUIColor.map { Color(uiColor: AccentPalette.adaptive($0)) }
+    }
+}
+
+/// The accent in light and dark mode. A pale accent (white, yellow, a pale cover) reads on
+/// the app's dark screens but not on white: in light mode it is darkened. One rule for every
+/// choice; each dynamic colour captures only plain colour values.
+enum AccentPalette {
+    /// How light a colour looks (0 black, 1 white).
+    static func luminance(_ c: UIColor) -> CGFloat {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        c.getRed(&r, green: &g, blue: &b, alpha: &a)
+        return 0.299 * r + 0.587 * g + 0.114 * b
+    }
+
+    static func isPale(_ c: UIColor) -> Bool { luminance(c) > 0.7 }
+
+    /// A pale colour made dark enough to read on white: greys and white become near-black,
+    /// colours keep their hue.
+    static func darkened(_ c: UIColor) -> UIColor {
+        var h: CGFloat = 0, s: CGFloat = 0, v: CGFloat = 0, a: CGFloat = 0
+        c.getHue(&h, saturation: &s, brightness: &v, alpha: &a)
+        if s < 0.15 { return UIColor(white: 0.1, alpha: 1) }
+        return UIColor(hue: h, saturation: max(s, 0.6), brightness: min(v, 0.55), alpha: 1)
+    }
+
+    /// `base` in dark mode; darkened in light mode when it is pale.
+    static func adaptive(_ base: UIColor) -> UIColor {
+        guard isPale(base) else { return base }
+        let dark = darkened(base)
+        return UIColor { traits in traits.userInterfaceStyle == .light ? dark : base }
+    }
+
+    /// Black on a light accent, white on a dark one, in each mode.
+    static func onAccent(_ base: UIColor) -> UIColor {
+        let onBase: UIColor = luminance(base) > 0.6 ? .black : .white
+        guard isPale(base) else { return onBase }
+        let onDark: UIColor = luminance(darkened(base)) > 0.6 ? .black : .white
+        return UIColor { traits in traits.userInterfaceStyle == .light ? onDark : onBase }
     }
 }
 
@@ -58,7 +105,10 @@ final class Theme: ObservableObject {
         init(color: UIColor, small: UIImage) { self.color = color; self.small = small }
     }
     private static let cache = NSCache<NSURL, ArtInfo>()
-    private static let fallback = Color.white
+    private static let fallback = UIColor.white
+    /// The dynamic colours made for the last base colour: made again only when it changes,
+    /// so the colours handed to views stay the same objects (and compare equal) between redraws.
+    private var palette: (base: UIColor, accent: Color, onAccent: Color)?
 
     init() {
         let d = UserDefaults.standard
@@ -66,26 +116,35 @@ final class Theme: ObservableObject {
         custom = Self.color(hex: d.string(forKey: "accentCustom") ?? "FF4E45")
     }
 
-    var accent: Color {
+    /// The chosen colour as picked, before any light-mode change.
+    private var baseAccent: UIColor {
         switch choice {
-        case .art: return art.map { Color(uiColor: $0.vivid) } ?? Self.fallback
-        case .custom: return custom
-        default: return choice.preset ?? Self.fallback
+        case .art: return art?.vivid ?? Self.fallback
+        case .custom: return UIColor(custom)
+        default: return choice.presetUIColor ?? Self.fallback
         }
     }
 
+    private func resolvedPalette() -> (accent: Color, onAccent: Color) {
+        let base = baseAccent
+        if let p = palette, p.base.isEqual(base) { return (p.accent, p.onAccent) }
+        let made = (accent: Color(uiColor: AccentPalette.adaptive(base)), onAccent: Color(uiColor: AccentPalette.onAccent(base)))
+        palette = (base, made.accent, made.onAccent)
+        return made
+    }
+
+    /// The accent: as chosen in dark mode, darkened in light mode when it's too pale for white.
+    var accent: Color { resolvedPalette().accent }
+
     /// The tint behind every screen: the cover's colour, darkened; the accent when nothing plays.
+    /// (The chosen colour itself, as before light mode got its own accent.)
     var ambient: Color {
         if let art { return Color(uiColor: art.muted) }
-        return accent.opacity(0.6)
+        return Color(uiColor: baseAccent).opacity(0.6)
     }
 
     /// Text and icons that sit on the accent: black on a light one, white on a dark one.
-    var onAccent: Color {
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        UIColor(accent).getRed(&r, green: &g, blue: &b, alpha: &a)
-        return (0.299 * r + 0.587 * g + 0.114 * b) > 0.6 ? .black : .white
-    }
+    var onAccent: Color { resolvedPalette().onAccent }
 
     /// The glow behind the cover on Now Playing ("ambient light").
     var glow: Color {
@@ -265,7 +324,7 @@ private struct AccentToggleBody: View {
             Spacer()
             ZStack(alignment: configuration.isOn ? .trailing : .leading) {
                 Capsule()
-                    .fill(configuration.isOn ? theme.accent : Color.white.opacity(0.25))
+                    .fill(configuration.isOn ? theme.accent : Self.offTrack)
                     .frame(width: 51, height: 31)
                 Circle()
                     .fill(configuration.isOn ? theme.onAccent : Color.white)
@@ -287,11 +346,20 @@ private struct AccentToggleBody: View {
         configuration.isOn.toggle()
         Haptics.selection()
     }
+
+    /// The off track: faint white on the dark screens, a light grey (as the system's) on white.
+    private static let offTrack = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .light
+            ? UIColor(red: 120 / 255, green: 120 / 255, blue: 128 / 255, alpha: 0.24)
+            : UIColor(white: 1, alpha: 0.25)
+    })
 }
 
-/// Three bars that dance: marks the song that's playing in a list.
+/// Three bars that dance: marks the song that's playing in a list. White on a cover;
+/// the text colour where they stand on the page itself (readable in light mode).
 struct PlayingBars: View {
     let animating: Bool
+    var color: Color = .white
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !animating)) { ctx in
@@ -299,11 +367,12 @@ struct PlayingBars: View {
             HStack(alignment: .bottom, spacing: 2.5) {
                 ForEach(0..<3, id: \.self) { i in
                     let phase = Double(i)
-                    Capsule().fill(Color.white).frame(width: 3, height: animating ? 5 + 11 * abs(sin(t * (3.2 + phase * 1.3) + phase * 1.7)) : 6)
+                    Capsule().fill(color).frame(width: 3, height: animating ? 5 + 11 * abs(sin(t * (3.2 + phase * 1.3) + phase * 1.7)) : 6)
                 }
             }
             .frame(height: 18, alignment: .bottom)
         }
+        .accessibilityHidden(true)
     }
 }
 

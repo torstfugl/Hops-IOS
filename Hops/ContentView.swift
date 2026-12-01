@@ -185,7 +185,7 @@ struct TrackRow: View {
         HStack(spacing: 12) {
             if let number {
                 ZStack {
-                    if highlighted { PlayingBars(animating: player.isPlaying) }
+                    if highlighted { PlayingBars(animating: player.isPlaying, color: .primary) }
                     else { Text("\(number)").font(.subheadline).monospacedDigit().foregroundStyle(.secondary) }
                 }
                 .frame(width: 24)
@@ -345,7 +345,7 @@ struct MiniPlayer: View {
         .buttonStyle(PressableStyle(scale: 0.85))
         .padding(.leading, 8).padding(.trailing, 14).padding(.vertical, 7)
         .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().stroke(Color.white.opacity(0.1)))
+        .overlay(Capsule().stroke(Color.primary.opacity(0.1)))
         .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
         // The shape moves with the offset: only the pill itself (not the margins around it,
         // nor its old place while it is slid away) takes taps and swipes.
@@ -515,7 +515,7 @@ private struct ProgressRing: View {
 
     var body: some View {
         ZStack {
-            Circle().stroke(Color.white.opacity(0.15), lineWidth: 2.5)
+            Circle().stroke(Color.primary.opacity(0.15), lineWidth: 2.5)
             Circle()
                 .trim(from: 0, to: min(1, max(0, clock.position / max(duration, 1))))
                 .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))

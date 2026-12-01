@@ -158,7 +158,7 @@ struct InlineBanner: View {
             .lineLimit(2)
             .padding(.horizontal, 14).padding(.vertical, 9)
             .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().stroke(Color.white.opacity(0.12)))
+            .overlay(Capsule().stroke(Color.primary.opacity(0.12)))
             .shadow(color: .black.opacity(0.2), radius: 8, y: 3)
             .padding(.horizontal, 16)
             .padding(.top, 8)

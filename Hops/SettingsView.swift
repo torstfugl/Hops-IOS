@@ -43,7 +43,7 @@ struct SettingsView: View {
                                 VStack(spacing: 5) {
                                     swatch(choice)
                                         .frame(width: 34, height: 34)
-                                        .overlay(Circle().stroke(Color.white, lineWidth: theme.choice == choice ? 3 : 0).padding(-3))
+                                        .overlay(Circle().stroke(Color.primary, lineWidth: theme.choice == choice ? 3 : 0).padding(-3))
                                     Text(choice.title).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                                 }
                                 .frame(maxWidth: .infinity)
