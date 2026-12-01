@@ -1,7 +1,11 @@
 import AVFoundation
 import Combine
 import MediaPlayer
+import os
 import UIKit
+
+/// Diagnostics for background playback (readable in Console.app with the phone connected).
+private let playerLog = Logger(subsystem: "dev.hops.ios", category: "player")
 
 /// The play position, kept apart from `PlayerService` so that only the views that show it
 /// (the seek bar) redraw as it moves, not every screen that watches the player.
@@ -72,6 +76,23 @@ final class PlayerService: ObservableObject {
     @Published private(set) var wantsPlayback = false
     /// Whether music was wanted when the current interruption began: only then may its end resume it.
     private var resumeAfterInterruption = false
+    /// Streams resolved lately, by video id: the next song's is fetched while the current one
+    /// plays (see `prefetchNextIfNeeded`), so that when a song ends in the background the next
+    /// one starts with no network call in between, while iOS might suspend the app. Kept for
+    /// `streamTTL` only (googlevideo links expire, and may be tied to the network address);
+    /// failures are never kept.
+    private var streams: [String: (stream: ResolvedStream, at: Date)] = [:]
+    private static let streamTTL: TimeInterval = 15 * 60
+    private static let maxStreams = 6
+    /// The one prefetch for the song playing: which song it fetches, and its task. Cleared when
+    /// a song starts, so each song tries each next song once (an error is not tried again).
+    private var prefetch: (id: String, task: Task<Void, Never>)?
+    /// The song loading now came from `streams`, and has not played yet: if it fails, it is
+    /// fetched afresh once (see `retryUncached`) instead of skipped.
+    private var startedFromCache = false
+    /// Must match `YTMClient.playerUA` (the stream URLs are fetched for that client); a
+    /// constant here so `begin` needn't hop to the YTMClient actor on its way to playing.
+    private static let playbackUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
 
     init() {
         configureAudioSession()
@@ -321,11 +342,24 @@ final class PlayerService: ObservableObject {
         updateNowPlayingInfo()
         let track = queue[i]
         remember(track)
+        // The last song's prefetch is over: a stale one mustn't run on (its result would only
+        // ever be stored under its own song's id, never used for another).
+        prefetch?.task.cancel()
+        prefetch = nil
+        // Prefetched (or played lately): no network call before the song starts.
+        let cached = cachedStream(track.id)
+        startedFromCache = cached != nil
         loadTask = Task { [weak self] in
             do {
-                let stream = try await YTMClient.shared.resolve(track.id)
+                let stream: ResolvedStream
+                if let cached {
+                    stream = cached
+                } else {
+                    stream = try await YTMClient.shared.resolve(track.id)
+                }
                 try Task.checkCancellation()
                 guard let self, self.current?.id == track.id else { return }
+                if cached == nil { self.keepStream(stream, for: track.id) }
                 self.currentStream = stream
                 self.update(\.duration, Self.settle(list: track.duration, stream: stream.duration, item: nil, fallback: self.duration))
                 if let url = stream.progressive {
@@ -363,8 +397,8 @@ final class PlayerService: ObservableObject {
     }
 
     private func begin(url: URL, progressive: Bool, from seconds: Double) async {
-        let ua = await YTMClient.shared.userAgentForPlayback
-        // Another song started while this one was waiting: leave the player to it.
+        let ua = Self.playbackUA
+        // Another song started meanwhile: leave the player to it.
         guard !Task.isCancelled else { return }
         usingProgressive = progressive
         // "AVURLAssetHTTPHeaderFieldsKey" is the long-standing (undocumented) option for request headers.
@@ -483,6 +517,9 @@ final class PlayerService: ObservableObject {
     }
 
     private func itemFailed(_ error: Error?) {
+        if retryUncached() { return }
+        // Not kept for a replay: its stream has just failed.
+        if let id = current?.id { streams[id] = nil }
         if usingProgressive, currentStream?.hlsManifest != nil {
             fallBackToHLS(at: position)
         } else {
@@ -491,19 +528,49 @@ final class PlayerService: ObservableObject {
     }
 
     private func itemEnded() {
+        // First of all, before anything else runs: nothing plays from here until the next song
+        // does, and iOS suspends a background app that plays nothing. Every path below either
+        // keeps it (a new load, the HLS fallback, autoplay's fetch) or releases it (pause, or
+        // begin finding playback no longer wanted).
+        if current != nil { holdBackground() }
         // Cut off early on the progressive stream: carry on over HLS where it stopped. Judged by
         // YouTube's or the list's length only: AVPlayer's can be far too long (7:00 for a 3:00
         // song), which would send a song that really ended to HLS at its end. After one
         // fallback `usingProgressive` is false, so the next end always advances.
+        // Where it stopped by the player's own clock too, in case the periodic observer that
+        // keeps `position` fell behind (in the background, say).
+        let played = player.currentTime().seconds
+        let at = played.isFinite ? max(position, played) : position
         let length = currentStream?.duration ?? current?.duration ?? 0
-        if usingProgressive, length > 10, position < length - 5, currentStream?.hlsManifest != nil {
-            fallBackToHLS(at: position)
+        if usingProgressive, length > 10, at < length - 5, currentStream?.hlsManifest != nil {
+            fallBackToHLS(at: at)
             return
         }
         advance(auto: true)
     }
 
+    /// A stream from `streams` that fails before it ever played may have gone stale (its link
+    /// expired, or the phone's network address changed since it was fetched): load the song
+    /// again with a fresh `resolve`, once, rather than fail or skip it. Returns whether it did.
+    private func retryUncached() -> Bool {
+        guard startedFromCache, isLoading, let id = current?.id else { return false }
+        startedFromCache = false
+        streams[id] = nil
+        // A scrub made while it loaded still applies to the new load.
+        let seekTo = pendingSeek
+        start(index: index, play: wantsPlayback)
+        if let seekTo {
+            pendingSeek = seekTo
+            position = seekTo
+            clock.position = seekTo
+        }
+        return true
+    }
+
     private func failed(_ error: Error) {
+        if retryUncached() { return }
+        // Never kept: a replay fetches it afresh.
+        if let id = current?.id { streams[id] = nil }
         update(\.isLoading, false)
         itemPending = false
         failuresInARow += 1
@@ -659,8 +726,11 @@ final class PlayerService: ObservableObject {
     private func holdBackground() {
         guard backgroundTask == .invalid else { return }
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Next song") { [weak self] in
+            // Out of background time before the next song played: iOS suspends Hops now.
+            playerLog.error("Background time ran out before the next song played")
             self?.releaseBackground()
         }
+        if backgroundTask == .invalid { playerLog.error("No background time granted for the next song") }
     }
 
     private func releaseBackground() {
@@ -671,6 +741,64 @@ final class PlayerService: ObservableObject {
 
     /// Settings › Playback › Autoplay (on by default).
     private static var autoplay: Bool { UserDefaults.standard.object(forKey: "autoplay") as? Bool ?? true }
+
+    // MARK: Next song's stream, fetched ahead
+
+    /// The song that plays when this one ends on its own, as `advance(auto: true)` picks it:
+    /// itself on repeat-one, the next in the queue (already in shuffled order), the first on
+    /// repeat-all; none at the end of the queue (autoplay's songs are prefetched once added).
+    private func upcomingTrack() -> Track? {
+        guard queue.indices.contains(index) else { return nil }
+        if repeatMode == .one { return queue[index] }
+        if index + 1 < queue.count { return queue[index + 1] }
+        if repeatMode == .all { return queue[0] }
+        return nil
+    }
+
+    /// A stored stream for `id`, if it is still fresh `ahead` seconds from now.
+    private func cachedStream(_ id: String, ahead: TimeInterval = 0) -> ResolvedStream? {
+        guard let entry = streams[id] else { return nil }
+        guard Date().timeIntervalSince(entry.at) + ahead < Self.streamTTL else {
+            if Date().timeIntervalSince(entry.at) >= Self.streamTTL { streams[id] = nil }
+            return nil
+        }
+        return entry.stream
+    }
+
+    private func keepStream(_ stream: ResolvedStream, for id: String) {
+        guard stream.progressive != nil || stream.hlsManifest != nil else { return }
+        streams[id] = (stream: stream, at: Date())
+        while streams.count > Self.maxStreams, let oldest = streams.min(by: { $0.value.at < $1.value.at })?.key {
+            streams[oldest] = nil
+        }
+    }
+
+    /// Called as the song plays (from the periodic time observer): once it has played a little
+    /// (a quick skip fetches nothing), resolve the song that comes next, so it can start the
+    /// moment this one ends. Only stores the stream: it never touches the player, the current
+    /// item or `wantsPlayback`. One try per next song while this one plays; errors are dropped.
+    /// The next song changing (shuffle, a queue edit, repeat) cancels a fetch for the old one.
+    private func prefetchNextIfNeeded() {
+        guard wantsPlayback, isPlaying, !itemPending, !isLoading, failuresInARow == 0,
+              let next = upcomingTrack() else { return }
+        let lead = duration > 0 ? min(10, duration / 2) : 10
+        guard position >= lead else { return }
+        // Fresh enough to still be when this song ends (with a margin).
+        let remaining = max(0, duration - position)
+        guard remaining + 60 < Self.streamTTL else { return }
+        guard cachedStream(next.id, ahead: remaining + 30) == nil else { return }
+        if let running = prefetch {
+            if running.id == next.id { return }
+            running.task.cancel()
+        }
+        let id = next.id
+        let task = Task { [weak self] in
+            guard let stream = try? await YTMClient.shared.resolve(id) else { return }
+            guard let self, !Task.isCancelled else { return }
+            self.keepStream(stream, for: id)
+        }
+        prefetch = (id: id, task: task)
+    }
 
     // MARK: Recently played
 
@@ -735,6 +863,8 @@ final class PlayerService: ObservableObject {
                     self.update(\.isLoading, false)
                     // A song counts as playable only once it actually plays.
                     self.failuresInARow = 0
+                    // A stored stream that plays has proved good (see `retryUncached`).
+                    self.startedFromCache = false
                     self.releaseBackground()
                 }
                 self.updateNowPlayingTiming()
@@ -747,6 +877,7 @@ final class PlayerService: ObservableObject {
                 guard let self, !self.itemPending, time.seconds.isFinite else { return }
                 self.position = time.seconds
                 self.clock.position = time.seconds
+                self.prefetchNextIfNeeded()
             }
         }
     }
@@ -783,7 +914,15 @@ final class PlayerService: ObservableObject {
 
     private func activateSession() {
         applyAudioMode()
-        try? AVAudioSession.sharedInstance().setActive(true)
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+        } catch {
+            // Can fail from the background (another app took the audio meanwhile). play() still
+            // goes ahead: AVPlayer activates the session itself when it can. Logged for Console.
+            let state = UIApplication.shared.applicationState == .active ? "active" : "in background"
+            let reason = error.localizedDescription
+            playerLog.error("Audio session not activated (app \(state, privacy: .public)): \(reason, privacy: .public)")
+        }
     }
 
     /// With "Lower its volume", the other app stays quiet for as long as Hops' audio session
