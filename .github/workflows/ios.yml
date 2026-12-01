@@ -1,0 +1,40 @@
+name: iOS build
+
+# Builds an unsigned Hops.ipa on a macOS runner. Sign and install it yourself
+# (AltStore, SideStore, Sideloadly or your own developer certificate); see README.md.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate the Xcode project
+        run: xcodegen generate
+      - name: Build (unsigned)
+        run: |
+          xcodebuild -project Hops.xcodeproj -scheme Hops -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            > build.log 2>&1 || { grep -E "error:|warning: .*unused" build.log | head -40; tail -n 30 build.log; exit 1; }
+          tail -n 5 build.log
+          test -d build/Build/Products/Release-iphoneos/Hops.app
+      - name: Package the .ipa
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/Hops.app Payload/
+          zip -qr Hops.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Hops-unsigned-ipa
+          path: Hops.ipa
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: build-log
+          path: build.log

@@ -1,0 +1,357 @@
+import AVFoundation
+import Combine
+import MediaPlayer
+import UIKit
+
+/// Queue and playback. Audio keeps going with the screen locked or the app in the
+/// background (UIBackgroundModes `audio` plus an `.playback` audio session), and the
+/// lock screen / Control Center / headphone buttons drive it through MPRemoteCommandCenter.
+@MainActor
+final class PlayerService: ObservableObject {
+    @Published private(set) var queue: [Track] = []
+    @Published private(set) var index = 0
+    @Published private(set) var isPlaying = false
+    @Published private(set) var isLoading = false
+    @Published private(set) var position: Double = 0
+    @Published private(set) var duration: Double = 0
+    @Published var errorMessage: String?
+    @Published var shuffle = false
+    @Published var repeatMode: RepeatMode = .off
+
+    var current: Track? { queue.indices.contains(index) ? queue[index] : nil }
+
+    private let player = AVPlayer()
+    private var loadTask: Task<Void, Never>?
+    private var statusObservers = Set<AnyCancellable>()
+    private var itemObservers = Set<AnyCancellable>()
+    private var endObserver: NSObjectProtocol?
+    private var timeObserver: Any?
+    private var usingProgressive = false
+    private var currentStream: ResolvedStream?
+    private var artwork: (id: String, art: MPMediaItemArtwork)?
+    private var fetchingRadio = false
+    private var failuresInARow = 0
+
+    init() {
+        configureAudioSession()
+        observePlayer()
+        observeSystem()
+        Self.installRemoteCommands(self)
+    }
+
+    // MARK: Queue control
+
+    func play(_ track: Track, in tracks: [Track]) {
+        queue = tracks
+        start(index: tracks.firstIndex(of: track) ?? 0)
+    }
+
+    func playNext(_ track: Track) {
+        guard !queue.isEmpty else { play(track, in: [track]); return }
+        queue.insert(track, at: min(index + 1, queue.count))
+    }
+
+    func addToQueue(_ track: Track) {
+        if queue.isEmpty { play(track, in: [track]) } else { queue.append(track) }
+    }
+
+    func jump(to i: Int) { if queue.indices.contains(i) { start(index: i) } }
+
+    func remove(at offsets: IndexSet) {
+        let currentID = current?.id
+        queue.remove(atOffsets: offsets)
+        if let currentID, let i = queue.firstIndex(where: { $0.id == currentID }) { index = i }
+    }
+
+    func togglePlay() { isPlaying ? pause() : resume() }
+
+    func resume() {
+        if player.currentItem == nil, current != nil { start(index: index); return }
+        activateSession()
+        player.play()
+    }
+
+    func pause() { player.pause() }
+
+    func next() { advance(auto: false) }
+
+    func previous() {
+        if position > 3 || index == 0 { seek(to: 0) } else { start(index: index - 1) }
+    }
+
+    func seek(to seconds: Double) {
+        let t = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
+        player.seek(to: t, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor in self?.position = seconds; self?.updateNowPlayingTiming() }
+        }
+    }
+
+    func cycleRepeat() {
+        repeatMode = RepeatMode(rawValue: (repeatMode.rawValue + 1) % 3) ?? .off
+    }
+
+    // MARK: Starting a song
+
+    private func start(index i: Int) {
+        guard queue.indices.contains(i) else { return }
+        index = i
+        loadTask?.cancel()
+        isLoading = true
+        errorMessage = nil
+        position = 0
+        duration = queue[i].duration ?? 0
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        updateNowPlayingInfo()
+        let track = queue[i]
+        loadTask = Task { [weak self] in
+            do {
+                let stream = try await YTMClient.shared.resolve(track.id)
+                try Task.checkCancellation()
+                guard let self, self.current?.id == track.id else { return }
+                self.currentStream = stream
+                if let d = stream.duration, d > 0 { self.duration = d }
+                if let url = stream.progressive {
+                    await self.begin(url: url, progressive: true, from: 0)
+                } else if let manifest = stream.hlsManifest {
+                    let hls = try await YTMClient.shared.hlsAudioPlaylist(manifest)
+                    await self.begin(url: hls, progressive: false, from: 0)
+                }
+            } catch is CancellationError {
+            } catch {
+                self?.failed(error)
+            }
+        }
+        topUpRadioIfNeeded()
+    }
+
+    private func begin(url: URL, progressive: Bool, from seconds: Double) async {
+        usingProgressive = progressive
+        let ua = await YTMClient.shared.userAgentForPlayback
+        // "AVURLAssetHTTPHeaderFieldsKey" is the long-standing (undocumented) option for request headers.
+        let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": ["User-Agent": ua]])
+        let item = AVPlayerItem(asset: asset)
+        itemObservers.removeAll()
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+
+        item.publisher(for: \.status)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] status in
+                guard let self else { return }
+                switch status {
+                case .readyToPlay:
+                    self.isLoading = false
+                    self.failuresInARow = 0
+                    let d = item.duration.seconds
+                    if d.isFinite, d > 0 { self.duration = d }
+                    self.updateNowPlayingInfo()
+                case .failed:
+                    self.itemFailed(item.error)
+                default: break
+                }
+            }
+            .store(in: &itemObservers)
+
+        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.itemEnded() }
+        }
+
+        activateSession()
+        player.replaceCurrentItem(with: item)
+        if seconds > 0 { _ = await player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600)) }
+        player.play()
+    }
+
+    /// The progressive URL died (some networks cut it off after 1 MiB): continue on HLS.
+    private func fallBackToHLS(at seconds: Double) {
+        guard usingProgressive, let manifest = currentStream?.hlsManifest, let id = current?.id else {
+            failed(PlaybackError.noStream)
+            return
+        }
+        usingProgressive = false
+        isLoading = true
+        loadTask?.cancel()
+        loadTask = Task { [weak self] in
+            do {
+                let hls = try await YTMClient.shared.hlsAudioPlaylist(manifest)
+                try Task.checkCancellation()
+                guard let self, self.current?.id == id else { return }
+                await self.begin(url: hls, progressive: false, from: seconds)
+            } catch is CancellationError {
+            } catch {
+                self?.failed(error)
+            }
+        }
+    }
+
+    private func itemFailed(_ error: Error?) {
+        if usingProgressive, currentStream?.hlsManifest != nil {
+            fallBackToHLS(at: position)
+        } else {
+            failed(error ?? PlaybackError.noStream)
+        }
+    }
+
+    private func itemEnded() {
+        // Cut off early on the progressive stream: carry on over HLS where it stopped.
+        if usingProgressive, duration > 10, position < duration - 5, currentStream?.hlsManifest != nil {
+            fallBackToHLS(at: position)
+            return
+        }
+        advance(auto: true)
+    }
+
+    private func failed(_ error: Error) {
+        isLoading = false
+        failuresInARow += 1
+        errorMessage = error.localizedDescription
+        // Skip an unplayable song, but not forever.
+        if failuresInARow < 3, queue.indices.contains(index + 1) { start(index: index + 1) }
+    }
+
+    private func advance(auto: Bool) {
+        guard !queue.isEmpty else { return }
+        if auto && repeatMode == .one { start(index: index); return }
+        if shuffle, queue.count > 1 {
+            var n = index
+            while n == index { n = Int.random(in: 0..<queue.count) }
+            start(index: n)
+        } else if index + 1 < queue.count {
+            start(index: index + 1)
+        } else if repeatMode == .all {
+            start(index: 0)
+        } else if let last = current {
+            // End of the queue: keep going with songs like the last one.
+            Task { [weak self] in
+                guard let self else { return }
+                await self.appendRadio(after: last)
+                if self.queue.indices.contains(self.index + 1) { self.start(index: self.index + 1) }
+                else { self.pause(); self.seek(to: 0) }
+            }
+        }
+    }
+
+    // MARK: Radio (autoplay)
+
+    private func topUpRadioIfNeeded() {
+        guard let track = current, queue.count - index <= 2 else { return }
+        Task { await appendRadio(after: track) }
+    }
+
+    private func appendRadio(after track: Track) async {
+        guard !fetchingRadio else { return }
+        fetchingRadio = true
+        defer { fetchingRadio = false }
+        guard let songs = try? await YTMClient.shared.radio(for: track.id) else { return }
+        let known = Set(queue.map(\.id))
+        queue.append(contentsOf: songs.filter { !known.contains($0.id) })
+    }
+
+    // MARK: Player state
+
+    private func observePlayer() {
+        player.publisher(for: \.timeControlStatus)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] status in
+                guard let self else { return }
+                self.isPlaying = status == .playing
+                if status == .playing { self.isLoading = false }
+                self.updateNowPlayingTiming()
+            }
+            .store(in: &statusObservers)
+
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] time in
+            Task { @MainActor in
+                guard let self, time.seconds.isFinite else { return }
+                self.position = time.seconds
+            }
+        }
+    }
+
+    // MARK: Audio session, interruptions, routes
+
+    private func configureAudioSession() {
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
+        activateSession()
+    }
+
+    private func activateSession() { try? AVAudioSession.sharedInstance().setActive(true) }
+
+    private func observeSystem() {
+        let nc = NotificationCenter.default
+        nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            let opts = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
+            Task { @MainActor in
+                guard let self, let raw, let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+                if type == .ended, let opts, AVAudioSession.InterruptionOptions(rawValue: opts).contains(.shouldResume) {
+                    self.resume()
+                }
+            }
+        }
+        nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            Task { @MainActor in
+                // Headphones unplugged: stop, don't blast the speaker.
+                if let raw, AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable { self?.pause() }
+            }
+        }
+    }
+
+    // MARK: Lock screen / Control Center
+
+    private nonisolated static func installRemoteCommands(_ player: PlayerService) {
+        let c = MPRemoteCommandCenter.shared()
+        c.playCommand.addTarget { [weak player] _ in Task { @MainActor in player?.resume() }; return .success }
+        c.pauseCommand.addTarget { [weak player] _ in Task { @MainActor in player?.pause() }; return .success }
+        c.togglePlayPauseCommand.addTarget { [weak player] _ in Task { @MainActor in player?.togglePlay() }; return .success }
+        c.nextTrackCommand.addTarget { [weak player] _ in Task { @MainActor in player?.next() }; return .success }
+        c.previousTrackCommand.addTarget { [weak player] _ in Task { @MainActor in player?.previous() }; return .success }
+        c.changePlaybackPositionCommand.addTarget { [weak player] event in
+            guard let e = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            let t = e.positionTime
+            Task { @MainActor in player?.seek(to: t) }
+            return .success
+        }
+    }
+
+    private nonisolated static func makeArtwork(_ image: UIImage) -> MPMediaItemArtwork {
+        MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+    }
+
+    private func updateNowPlayingInfo() {
+        guard let t = current else {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            return
+        }
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: t.title,
+            MPMediaItemPropertyArtist: t.artist,
+            MPMediaItemPropertyPlaybackDuration: duration,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+        ]
+        if let a = t.album { info[MPMediaItemPropertyAlbumTitle] = a }
+        if let art = artwork, art.id == t.id { info[MPMediaItemPropertyArtwork] = art.art }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+
+        if artwork?.id != t.id, let url = t.thumbnail {
+            let id = t.id
+            Task { [weak self] in
+                guard let (data, _) = try? await URLSession.shared.data(from: url), let image = UIImage(data: data) else { return }
+                let art = Self.makeArtwork(image)
+                guard let self, self.current?.id == id else { return }
+                self.artwork = (id, art)
+                self.updateNowPlayingInfo()
+            }
+        }
+    }
+
+    private func updateNowPlayingTiming() {
+        guard var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = position
+        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+        info[MPMediaItemPropertyPlaybackDuration] = duration
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+}

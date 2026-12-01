@@ -1,0 +1,250 @@
+import Foundation
+
+/// YouTube Music's InnerTube API, ported from the desktop app (src/ytmapi.rs for the
+/// web client, src/innertube.rs for the visionOS player that gives plain stream URLs).
+actor YTMClient {
+    static let shared = YTMClient()
+
+    private let origin = "https://music.youtube.com"
+    private let consent = "SOCS=CAISAiAD"
+    private let webUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
+    private let playerUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+    /// "Songs" filter of music.youtube.com's search.
+    private let songsFilter = "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D"
+
+    private var version = "1.20261006.10.00"
+    private var visitor = ""
+    private var bootstrappedAt: Date?
+    private let http: URLSession
+
+    init() {
+        let c = URLSessionConfiguration.default
+        c.httpCookieStorage = nil
+        c.httpShouldSetCookies = false
+        c.timeoutIntervalForRequest = 20
+        http = URLSession(configuration: c)
+    }
+
+    var userAgentForPlayback: String { playerUA }
+
+    // MARK: Session
+
+    private func bootstrap(force: Bool = false) async throws {
+        if !force, let t = bootstrappedAt, Date().timeIntervalSince(t) < 1800, !visitor.isEmpty { return }
+        var req = URLRequest(url: URL(string: origin)!)
+        req.setValue(webUA, forHTTPHeaderField: "User-Agent")
+        req.setValue(consent, forHTTPHeaderField: "Cookie")
+        let (data, resp) = try await http.data(for: req)
+        let html = String(decoding: data, as: UTF8.self)
+
+        var fromCookie: String?
+        if let r = resp as? HTTPURLResponse, let url = r.url {
+            var fields = [String: String]()
+            for (k, v) in r.allHeaderFields {
+                if let k = k as? String, let v = v as? String { fields[k] = v }
+            }
+            fromCookie = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url)
+                .first { $0.name == "__Secure-YEC" && !$0.value.isEmpty }?.value
+        }
+        guard let v = fromCookie ?? between(html, "\"VISITOR_DATA\":\"", "\""), !v.isEmpty else {
+            throw PlaybackError.network("Couldn't get a YouTube visitor ID.")
+        }
+        visitor = v
+        version = between(html, "\"INNERTUBE_CLIENT_VERSION\":\"", "\"")
+            ?? between(html, "\"INNERTUBE_CONTEXT_CLIENT_VERSION\":\"", "\"")
+            ?? version
+        bootstrappedAt = Date()
+    }
+
+    private func webCall(_ endpoint: String, _ body: [String: Any], retry: Bool = true) async throws -> JSON {
+        try await bootstrap()
+        var payload = body
+        payload["context"] = [
+            "client": [
+                "clientName": "WEB_REMIX",
+                "clientVersion": version,
+                "platform": "DESKTOP",
+                "originalUrl": origin,
+                "visitorData": visitor,
+                "hl": "en",
+                "gl": Locale.current.region?.identifier ?? "US",
+                "timeZone": TimeZone.current.identifier,
+                "utcOffsetMinutes": TimeZone.current.secondsFromGMT() / 60,
+            ],
+            "request": ["useSsl": true],
+            "user": ["lockedSafetyMode": false],
+        ] as [String: Any]
+
+        var req = URLRequest(url: URL(string: "\(origin)/youtubei/v1/\(endpoint)?prettyPrint=false")!)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(webUA, forHTTPHeaderField: "User-Agent")
+        req.setValue(origin, forHTTPHeaderField: "Origin")
+        req.setValue(origin, forHTTPHeaderField: "X-Origin")
+        req.setValue(origin, forHTTPHeaderField: "Referer")
+        req.setValue("67", forHTTPHeaderField: "X-YouTube-Client-Name")
+        req.setValue(version, forHTTPHeaderField: "X-YouTube-Client-Version")
+        req.setValue(visitor, forHTTPHeaderField: "X-Goog-Visitor-Id")
+        req.setValue(consent, forHTTPHeaderField: "Cookie")
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let (data, resp) = try await http.data(for: req)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status), let json = JSON(data: data) else {
+            if retry {
+                try await bootstrap(force: true)
+                return try await webCall(endpoint, body, retry: false)
+            }
+            throw PlaybackError.network("YouTube Music answered HTTP \(status).")
+        }
+        return json
+    }
+
+    // MARK: Search and radio
+
+    func searchSongs(_ query: String) async throws -> [Track] {
+        let v = try await webCall("search", ["query": query, "params": songsFilter])
+        let sections = v["contents"]["tabbedSearchResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"].array
+        var out = [Track]()
+        for s in sections {
+            for item in s["musicShelfRenderer"]["contents"].array {
+                if let t = Self.listItem(item["musicResponsiveListItemRenderer"]) { out.append(t) }
+            }
+        }
+        return out
+    }
+
+    /// Songs like `videoId`: YouTube Music's own radio for it (the first one is the song itself).
+    func radio(for videoId: String) async throws -> [Track] {
+        let v = try await webCall("next", ["videoId": videoId, "playlistId": "RDAMVM" + videoId, "isAudioOnly": true])
+        let panel = v["contents"]["singleColumnMusicWatchNextResultsRenderer"]["tabbedRenderer"]["watchNextTabbedResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["musicQueueRenderer"]["content"]["playlistPanelRenderer"]["contents"]
+        return panel.array.compactMap { entry -> Track? in
+            var r = entry["playlistPanelVideoRenderer"]
+            if !r.exists { r = entry["playlistPanelVideoWrapperRenderer"]["primaryRenderer"]["playlistPanelVideoRenderer"] }
+            guard let id = r["videoId"].string else { return nil }
+            let byline = r["longBylineText"].runs
+            let parts = Self.splitOnBullet(byline)
+            return Track(
+                id: id,
+                title: r["title"].text,
+                artist: parts.first ?? "",
+                album: parts.count > 1 && !looksLikeDuration(parts[1]) ? parts[1] : nil,
+                duration: parseDuration(r["lengthText"].text),
+                thumbnail: Self.thumbnail(r["thumbnail"]["thumbnails"])
+            )
+        }
+    }
+
+    // MARK: Playback
+
+    /// The visionOS client: plain URLs, no signature or PO token.
+    func resolve(_ videoId: String) async throws -> ResolvedStream {
+        try await bootstrap()
+        let body: [String: Any] = [
+            "context": ["client": [
+                "clientName": "VISIONOS",
+                "clientVersion": "1.02",
+                "deviceMake": "Apple",
+                "deviceModel": "RealityDevice17,1",
+                "userAgent": playerUA,
+                "osName": "visionOS",
+                "osVersion": "26.5.23O471",
+                "hl": "en",
+                "gl": Locale.current.region?.identifier ?? "US",
+                "visitorData": visitor,
+            ]],
+            "videoId": videoId,
+            "contentCheckOk": true,
+            "racyCheckOk": true,
+        ]
+        var req = URLRequest(url: URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false")!)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(playerUA, forHTTPHeaderField: "User-Agent")
+        req.setValue("101", forHTTPHeaderField: "X-YouTube-Client-Name")
+        req.setValue("1.02", forHTTPHeaderField: "X-YouTube-Client-Version")
+        req.setValue(visitor, forHTTPHeaderField: "X-Goog-Visitor-Id")
+        req.setValue("https://www.youtube.com", forHTTPHeaderField: "Origin")
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, resp) = try await http.data(for: req)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status), let v = JSON(data: data) else {
+            throw PlaybackError.network("YouTube answered HTTP \(status).")
+        }
+        let play = v["playabilityStatus"]
+        if play["status"].string != "OK" {
+            throw PlaybackError.refused(play["reason"].string ?? "YouTube won't play this song.")
+        }
+        let formats = v["streamingData"]["adaptiveFormats"].array
+        func format(_ itag: Double) -> JSON? { formats.first { $0["itag"].double == itag } }
+        let aac = format(140) ?? format(139)
+        let manifest = v["streamingData"]["hlsManifestUrl"].string.flatMap { URL(string: $0) }
+        let progressive = aac?["url"].string.flatMap { URL(string: $0) }
+        guard progressive != nil || manifest != nil else { throw PlaybackError.noStream }
+        let ms = aac?["approxDurationMs"].double
+        return ResolvedStream(progressive: progressive, hlsManifest: manifest, duration: ms.map { $0 / 1000 })
+    }
+
+    /// The AAC audio rendition (group 234) of an HLS master playlist.
+    func hlsAudioPlaylist(_ manifest: URL) async throws -> URL {
+        var req = URLRequest(url: manifest)
+        req.setValue(playerUA, forHTTPHeaderField: "User-Agent")
+        let (data, _) = try await http.data(for: req)
+        let master = String(decoding: data, as: UTF8.self)
+        for line in master.split(separator: "\n") where line.hasPrefix("#EXT-X-MEDIA:") && line.contains("TYPE=AUDIO") && line.contains("GROUP-ID=\"234\"") {
+            if let uri = between(String(line), "URI=\"", "\""), let url = URL(string: uri, relativeTo: manifest) {
+                return url.absoluteURL
+            }
+        }
+        throw PlaybackError.noStream
+    }
+
+    // MARK: Parsing
+
+    private static func splitOnBullet(_ runs: [String]) -> [String] {
+        var parts = [String](), cur = ""
+        for r in runs {
+            if r.trimmingCharacters(in: .whitespaces) == "•" { parts.append(cur); cur = "" } else { cur += r }
+        }
+        parts.append(cur)
+        return parts.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    /// Biggest thumbnail, asked for at 544 px where the URL allows resizing.
+    private static func thumbnail(_ thumbs: JSON) -> URL? {
+        guard var s = thumbs.array.last?["url"].string else { return nil }
+        if let r = s.range(of: "=w[0-9]+-h[0-9]+", options: .regularExpression) {
+            s.replaceSubrange(r, with: "=w544-h544")
+        }
+        return URL(string: s)
+    }
+
+    private static func listItem(_ r: JSON) -> Track? {
+        let cols = r["flexColumns"].array
+        guard let first = cols.first else { return nil }
+        let title = first["musicResponsiveListItemFlexColumnRenderer"]["text"].text
+        guard !title.isEmpty else { return nil }
+        let id = r["playlistItemData"]["videoId"].string
+            ?? first["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"].array
+                .compactMap({ $0["navigationEndpoint"]["watchEndpoint"]["videoId"].string }).first
+        guard let id else { return nil }
+
+        // "Artist • Album • 3:22" (the Songs filter leaves out the "Song" label).
+        var parts = [String]()
+        if cols.count > 1 {
+            parts = splitOnBullet(cols[1]["musicResponsiveListItemFlexColumnRenderer"]["text"].runs)
+        }
+        var duration: Double?
+        if let last = parts.last, looksLikeDuration(last) { duration = parseDuration(last); parts.removeLast() }
+        if parts.first == "Song" || parts.first == "Video" { parts.removeFirst() }
+        return Track(
+            id: id,
+            title: title,
+            artist: parts.first ?? "",
+            album: parts.count > 1 ? parts[1] : nil,
+            duration: duration,
+            thumbnail: thumbnail(r["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"])
+        )
+    }
+}

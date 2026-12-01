@@ -1,0 +1,6 @@
+Hops.xcodeproj/
+build/
+Payload/
+Hops.ipa
+build.log
+.DS_Store
