@@ -103,6 +103,7 @@ struct ContentView: View {
 
     private func layer<Content: View>(_ t: AppTab, @ViewBuilder _ content: () -> Content) -> some View {
         content()
+            .environment(\.screenTab, t)
             .opacity(tab == t ? 1 : 0)
             .allowsHitTesting(tab == t)
             .accessibilityHidden(tab != t)
