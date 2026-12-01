@@ -5,9 +5,11 @@ struct ArtistView: View {
     @EnvironmentObject var player: PlayerService
     @State private var page: ArtistPage?
     @State private var error: String?
+    /// A pull to refresh that failed: said in a banner, the page already shown stays.
+    @State private var banner: String?
 
     var body: some View {
-        Group {
+        ZStack {
             if let page {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 24) {
@@ -24,14 +26,19 @@ struct ArtistView: View {
                     }
                     .padding(.bottom, 16)
                 }
+                .refreshable { await refresh() }
+                .transition(.opacity)
             } else if let error {
                 ErrorView(message: error) { Task { await load() } }
             } else {
-                ProgressView()
+                ArtistSkeleton().transition(.opacity)
             }
         }
+        .animation(.easeInOut(duration: 0.25), value: page == nil)
+        .inlineBanner($banner)
         .bottomBarInset()
         .background(AmbientTint())
+        .navigationTitle(page?.name ?? "")
         .navigationBarTitleDisplayMode(.inline)
         .task { if page == nil { await load() } }
     }
@@ -73,9 +80,26 @@ struct ArtistView: View {
         }
     }
 
+    /// Loads the page, or reloads it keeping the current one on screen until the new one arrives.
     private func load() async {
-        error = nil
-        do { page = try await YTMClient.shared.artist(id) }
-        catch { if !isCancellation(error) { self.error = error.localizedDescription } }
+        if page == nil { error = nil }
+        do {
+            let loaded = try await YTMClient.shared.artist(id)
+            page = loaded
+            error = nil
+        } catch {
+            if isCancellation(error) { return }
+            if page == nil {
+                self.error = friendlyMessage(error)
+            } else {
+                banner = "Couldn't refresh. " + friendlyMessage(error)
+                Haptics.failure()
+            }
+        }
+    }
+
+    /// Pull to refresh, in its own task so a redraw of the page can't cancel it halfway.
+    private func refresh() async {
+        await Task { await load() }.value
     }
 }

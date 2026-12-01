@@ -84,24 +84,41 @@ struct SearchView: View {
     @ViewBuilder private var content: some View {
         if focused || submitted.isEmpty {
             suggestionList
-        } else if loading {
+        } else if loading && rows.isEmpty {
             ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
             Spacer()
+        } else if loading {
+            // Another filter or query is on its way: the old results stay, dimmed and out of
+            // reach, under a small spinner, instead of the page blanking.
+            results
+                .opacity(0.45)
+                .allowsHitTesting(false)
+                .overlay(alignment: .top) { ProgressView().padding(.top, 24) }
         } else if let error {
             ErrorView(message: error) { Task { await runSearch() } }.padding(.top, 40)
             Spacer()
         } else if rows.isEmpty {
-            Text("No results for “\(submitted)”").foregroundStyle(.secondary).padding(.top, 60)
+            EmptyStateView(icon: "magnifyingglass", title: "No results for “\(submitted)”", message: noResultsHint)
+                .padding(.top, 20)
             Spacer()
         } else {
             results
         }
     }
 
+    private var noResultsHint: String {
+        filter == .all ? "Check the spelling, or try other words." : "Try another filter, or check the spelling."
+    }
+
     private var suggestionList: some View {
         List {
             if text.trimmingCharacters(in: .whitespaces).isEmpty {
-                if !recents.isEmpty {
+                if recents.isEmpty {
+                    EmptyStateView(icon: "magnifyingglass", title: "Search YouTube Music",
+                                   message: "Songs, albums, artists and playlists. Your recent searches show up here.")
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                } else {
                     Section {
                         ForEach(recents, id: \.self) { r in
                             Button { text = r; submit(r) } label: {
@@ -181,7 +198,7 @@ struct SearchView: View {
         } catch {
             guard run == searchRun else { return }
             rows = []
-            if !isCancellation(error) { self.error = error.localizedDescription }
+            if !isCancellation(error) { self.error = friendlyMessage(error) }
         }
         loading = false
     }

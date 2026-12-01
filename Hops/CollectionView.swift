@@ -3,26 +3,34 @@ import SwiftUI
 /// An album or a playlist, with Play and Shuffle.
 struct CollectionView: View {
     let isAlbum: Bool
+    /// The title in the navigation bar, when it isn't the collection's own (Liked songs, History).
+    let fixedTitle: String?
     let loader: () async throws -> MusicCollection
     @EnvironmentObject var player: PlayerService
     @State private var collection: MusicCollection?
     @State private var error: String?
+    /// A pull to refresh that failed: said in a banner, the songs already shown stay.
+    @State private var banner: String?
 
     init(id: String, isAlbum: Bool) {
         self.isAlbum = isAlbum
+        self.fixedTitle = nil
         self.loader = {
             if isAlbum { return try await YTMClient.shared.album(id) }
             return try await YTMClient.shared.playlist(id)
         }
     }
 
-    init(isAlbum: Bool = false, loader: @escaping () async throws -> MusicCollection) {
+    init(isAlbum: Bool = false, title: String? = nil, loader: @escaping () async throws -> MusicCollection) {
         self.isAlbum = isAlbum
+        self.fixedTitle = title
         self.loader = loader
     }
 
+    private var navTitle: String { fixedTitle ?? collection?.title ?? "" }
+
     var body: some View {
-        Group {
+        ZStack {
             if let c = collection {
                 List {
                     header(c).listRowSeparator(.hidden)
@@ -36,19 +44,35 @@ struct CollectionView: View {
                             Button { player.addToQueue(t) } label: { Label("Add to queue", systemImage: "text.append") }
                         }
                     }
+                    if c.tracks.isEmpty {
+                        EmptyStateView(icon: "music.note", title: "No songs here yet", message: emptyHint)
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
+                .refreshable { await refresh() }
+                .transition(.opacity)
             } else if let error {
                 ErrorView(message: error) { Task { await load() } }
             } else {
-                ProgressView()
+                CollectionSkeleton().transition(.opacity)
             }
         }
+        .animation(.easeInOut(duration: 0.25), value: collection == nil)
+        .inlineBanner($banner)
         .bottomBarInset()
         .background(AmbientTint())
+        .navigationTitle(navTitle)
         .navigationBarTitleDisplayMode(.inline)
         .task { if collection == nil { await load() } }
+    }
+
+    private var emptyHint: String {
+        if fixedTitle == LibraryKind.likedSongs.title { return "Songs you like on YouTube Music show up here." }
+        if fixedTitle == LibraryKind.history.title { return "Songs you play on YouTube Music show up here." }
+        return isAlbum ? "This album has no songs to play." : "This playlist is empty."
     }
 
     private func header(_ c: MusicCollection) -> some View {
@@ -75,12 +99,27 @@ struct CollectionView: View {
         .padding(.vertical, 8)
     }
 
+    /// Loads the page, or reloads it keeping the songs on screen until the new ones arrive.
     private func load() async {
-        error = nil
+        if collection == nil { error = nil }
         do {
-            collection = try await loader()
+            let loaded = try await loader()
+            collection = loaded
+            error = nil
         } catch {
-            if !isCancellation(error) { self.error = error.localizedDescription }
+            if isCancellation(error) { return }
+            if collection == nil {
+                self.error = friendlyMessage(error)
+            } else {
+                banner = "Couldn't refresh. " + friendlyMessage(error)
+                Haptics.failure()
+            }
         }
+    }
+
+    /// Pull to refresh. The fetch runs in its own task: a refresh's task is cancelled when the
+    /// list redraws, which would otherwise throw the reload away halfway.
+    private func refresh() async {
+        await Task { await load() }.value
     }
 }

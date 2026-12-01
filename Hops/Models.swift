@@ -51,6 +51,25 @@ func isTransient(_ error: Error) -> Bool {
     return passing.contains(code)
 }
 
+/// What to tell the user when a page couldn't load: plain words for the common network
+/// failures, the system's own description otherwise.
+func friendlyMessage(_ error: Error) -> String {
+    guard let code = (error as? URLError)?.code else { return error.localizedDescription }
+    switch code {
+    case .notConnectedToInternet, .dataNotAllowed:
+        return offlineMessage
+    case .networkConnectionLost:
+        return "The connection dropped. Try again."
+    case .timedOut:
+        return "YouTube Music took too long to answer."
+    default:
+        return error.localizedDescription
+    }
+}
+
+/// Shown when there is no connection (ErrorView picks a different icon for it).
+let offlineMessage = "You're offline."
+
 // MARK: Browsing
 
 /// A page that opens (songs play instead).

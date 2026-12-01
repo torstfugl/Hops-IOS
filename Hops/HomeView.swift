@@ -148,7 +148,7 @@ struct HomeView: View {
                     if Task.isCancelled || gen != generation { return }
                     continue
                 }
-                if selected == key && shown == nil { self.error = error.localizedDescription }
+                if selected == key && shown == nil { self.error = friendlyMessage(error) }
                 return
             }
         }
@@ -177,8 +177,6 @@ struct HomeView: View {
 
 /// Grey placeholder shelves, pulsing gently, while a page loads.
 struct SkeletonShelves: View {
-    @State private var dim = false
-
     var body: some View {
         VStack(alignment: .leading, spacing: 26) {
             ForEach(0..<3, id: \.self) { _ in
@@ -200,7 +198,6 @@ struct SkeletonShelves: View {
                 }
             }
         }
-        .foregroundStyle(Color.secondary.opacity(dim ? 0.12 : 0.24))
-        .onAppear { withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { dim = true } }
+        .skeletonPulse()
     }
 }
