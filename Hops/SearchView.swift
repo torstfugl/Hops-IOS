@@ -54,6 +54,7 @@ struct SearchView: View {
                 .onSubmit { submit(text) }
             if !text.isEmpty {
                 Button { text = ""; focused = true } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                    .accessibilityLabel("Clear text")
             }
             if focused {
                 Button("Cancel") { focused = false; text = submitted }.font(.subheadline)
@@ -149,15 +150,35 @@ struct SearchView: View {
                     }
                 }
             } else {
-                ForEach(suggestions, id: \.self) { s in
-                    Button { text = s; submit(s) } label: {
-                        Label(s, systemImage: "magnifyingglass").foregroundStyle(.primary)
-                    }
-                }
+                ForEach(suggestions, id: \.self) { s in suggestionRow(s) }
             }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+    }
+
+    /// A suggestion searches when tapped; its arrow puts it in the field to keep typing.
+    /// Both buttons are borderless: in a List row a plain button takes the tap for the whole
+    /// row, so a tap on the arrow would fire both.
+    private func suggestionRow(_ s: String) -> some View {
+        HStack(spacing: 8) {
+            Button { text = s; submit(s) } label: {
+                Label(s, systemImage: "magnifyingglass")
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            Button { text = s + " "; focused = true } label: {
+                Image(systemName: "arrow.up.left")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Edit “\(s)”")
+            .accessibilityHint("Puts the suggestion in the search field")
+        }
     }
 
     private var results: some View {
