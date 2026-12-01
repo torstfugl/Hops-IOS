@@ -58,6 +58,7 @@ struct LibraryView: View {
                 }
             }
             .scrollContentBackground(.hidden)
+            .bottomBarInset()
             .background(AmbientTint(tab: .library))
             .navigationTitle("Library")
             .navigationDestination(for: Route.self) { RouteView(route: $0) }
@@ -115,6 +116,7 @@ struct LibraryCardsView: View {
                 ProgressView()
             }
         }
+        .bottomBarInset()
         .background(AmbientTint())
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)

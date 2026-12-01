@@ -45,6 +45,7 @@ struct CollectionView: View {
                 ProgressView()
             }
         }
+        .bottomBarInset()
         .background(AmbientTint())
         .navigationBarTitleDisplayMode(.inline)
         .task { if collection == nil { await load() } }

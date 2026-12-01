@@ -94,6 +94,7 @@ struct SettingsView: View {
                 }
             }
             .scrollContentBackground(.hidden)
+            .bottomBarInset()
             .background(AmbientTint(tab: .settings))
             .navigationTitle("Settings")
             .confirmationDialog("Sign out of YouTube Music?", isPresented: $confirmSignOut, titleVisibility: .visible) {

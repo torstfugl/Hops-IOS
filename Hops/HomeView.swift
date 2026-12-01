@@ -47,6 +47,7 @@ struct HomeView: View {
                 .animation(.easeInOut(duration: 0.25), value: waiting)
                 .animation(.easeInOut(duration: 0.25), value: selected)
             }
+            .bottomBarInset()
             .background(AmbientTint(tab: .home))
             .navigationTitle("Home")
             .refreshable { await fetch(selected, params(for: selected)) }

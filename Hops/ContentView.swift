@@ -5,6 +5,31 @@ import SwiftUI
 final class UIState: ObservableObject {
     @Published var searching = false
     @Published var tab: AppTab = .home
+    /// How much room the mini player and tab bar take at the bottom (0 while they are hidden).
+    /// Every screen reserves it, so its last row can scroll clear of them.
+    @Published var bottomInset: CGFloat = 0
+}
+
+/// The height of the bottom bars, reported up to the root.
+struct BottomBarHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+/// Leaves room under a screen's content for the bars. (A safe-area inset on the root doesn't
+/// reach inside a NavigationStack, which is why lists used to scroll underneath them.)
+struct BottomBarInset: ViewModifier {
+    @EnvironmentObject private var ui: UIState
+
+    func body(content: Content) -> some View {
+        content.safeAreaInset(edge: .bottom, spacing: 0) {
+            Color.clear.frame(height: ui.bottomInset)
+        }
+    }
+}
+
+extension View {
+    func bottomBarInset() -> some View { modifier(BottomBarInset()) }
 }
 
 enum AppTab: CaseIterable {
@@ -48,14 +73,22 @@ struct ContentView: View {
         .animation(.easeInOut(duration: 0.3), value: tab)
         .onChange(of: tab) { ui.tab = $0 }
         .task(id: player.current?.thumbnail) { await theme.follow(player.current?.thumbnail) }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        .overlay(alignment: .bottom) {
             if !ui.searching {
                 VStack(spacing: 0) {
                     MiniPlayer()
                     TabBar(selection: $tab)
                 }
+                .background(
+                    GeometryReader { g in
+                        Color.clear.preference(key: BottomBarHeightKey.self, value: g.size.height)
+                    }
+                )
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+        }
+        .onPreferenceChange(BottomBarHeightKey.self) { height in
+            DispatchQueue.main.async { ui.bottomInset = height }
         }
         .animation(.easeInOut(duration: 0.28), value: ui.searching)
         .sheet(isPresented: $player.showNowPlaying) {

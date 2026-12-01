@@ -23,6 +23,7 @@ struct SearchView: View {
                 if !submitted.isEmpty && !focused { filterChips }
                 content
             }
+            .bottomBarInset()
             .background(AmbientTint(tab: .search))
             .navigationTitle("Search")
             .navigationDestination(for: Route.self) { RouteView(route: $0) }
