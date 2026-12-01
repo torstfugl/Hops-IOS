@@ -222,9 +222,9 @@ private final class TTMLParser: NSObject, XMLParserDelegate {
 enum LyricsService {
     private static let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
+        // Fail rather than wait when offline: the lyrics view shows none and asks again later.
         c.timeoutIntervalForRequest = 12
-        c.waitsForConnectivity = true
-        c.timeoutIntervalForResource = 30
+        c.timeoutIntervalForResource = 15
         return URLSession(configuration: c)
     }()
 

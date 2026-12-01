@@ -25,23 +25,29 @@ actor YTMClient {
         let c = URLSessionConfiguration.default
         c.httpCookieStorage = nil
         c.httpShouldSetCookies = false
-        c.timeoutIntervalForRequest = 20
-        // Right after launch the network may not be up yet: wait for it rather than fail.
-        c.waitsForConnectivity = true
-        c.timeoutIntervalForResource = 30
+        // Fail rather than wait when offline (no waitsForConnectivity): each try gives up
+        // after 15 s, and `send` tries again only after quick failures.
+        c.timeoutIntervalForRequest = 15
+        c.timeoutIntervalForResource = 15
         http = URLSession(configuration: c)
     }
 
     private static let backoff: [Double] = [0.4, 1.0, 2.5]
+    /// Another try only starts this many seconds into a call; with each try taking at most
+    /// 15 s, a call that fails never takes much more than 20 s.
+    private static let retryWindow: Double = 5
 
-    /// One request, tried again a few times when the network fails in a way that passes.
+    /// One request, tried again a few times when the network fails in a way that passes
+    /// (right after launch the network may not be up yet).
     private func send(_ req: URLRequest) async throws -> (Data, URLResponse) {
+        let started = Date()
         var attempt = 0
         while true {
             do {
                 return try await http.data(for: req)
             } catch {
-                guard isTransient(error), attempt < Self.backoff.count, !Task.isCancelled else { throw error }
+                guard isTransient(error), attempt < Self.backoff.count, !Task.isCancelled,
+                      Date().timeIntervalSince(started) + Self.backoff[attempt] <= Self.retryWindow else { throw error }
                 try await Task.sleep(nanoseconds: UInt64(Self.backoff[attempt] * 1_000_000_000))
                 attempt += 1
             }

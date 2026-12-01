@@ -140,7 +140,8 @@ struct HomeView: View {
             } catch {
                 // Cancelled (a reload replaced this one): not a failure, show nothing.
                 guard gen == generation, !isCancellation(error) else { return }
-                if retriesLeft > 0 {
+                // Only a network failure that tends to pass is worth another try (not a timeout).
+                if retriesLeft > 0, isTransient(error) {
                     retriesLeft -= 1
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
                     if Task.isCancelled || gen != generation { return }
