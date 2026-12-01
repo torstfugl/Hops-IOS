@@ -87,13 +87,6 @@ struct SearchView: View {
         } else if loading && rows.isEmpty {
             ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
             Spacer()
-        } else if loading {
-            // Another filter or query is on its way: the old results stay, dimmed and out of
-            // reach, under a small spinner, instead of the page blanking.
-            results
-                .opacity(0.45)
-                .allowsHitTesting(false)
-                .overlay(alignment: .top) { ProgressView().padding(.top, 24) }
         } else if let error {
             ErrorView(message: error) { Task { await runSearch() } }.padding(.top, 40)
             Spacer()
@@ -102,8 +95,20 @@ struct SearchView: View {
                 .padding(.top, 20)
             Spacer()
         } else {
+            // One results view whether or not a search is running, so a filter change doesn't
+            // rebuild the list: while the next answer loads the old results stay, dimmed and
+            // out of reach, under a small spinner, instead of the page blanking.
             results
+                .opacity(resultsOpacity)
+                .allowsHitTesting(!loading)
+                .overlay(alignment: .top) { resultsSpinner }
         }
+    }
+
+    private var resultsOpacity: Double { loading ? 0.45 : 1 }
+
+    @ViewBuilder private var resultsSpinner: some View {
+        if loading { ProgressView().padding(.top, 24) }
     }
 
     private var noResultsHint: String {
