@@ -25,16 +25,17 @@ actor YTMClient {
         let c = URLSessionConfiguration.default
         c.httpCookieStorage = nil
         c.httpShouldSetCookies = false
-        // Fail rather than wait when offline (no waitsForConnectivity): each try gives up
-        // after 15 s, and `send` tries again only after quick failures.
+        // Fail rather than wait when offline (no waitsForConnectivity): a try gives up after
+        // 15 s without data (40 s in all, room for a big page on a slow network), and `send`
+        // tries again only after quick failures.
         c.timeoutIntervalForRequest = 15
-        c.timeoutIntervalForResource = 15
+        c.timeoutIntervalForResource = 40
         http = URLSession(configuration: c)
     }
 
     private static let backoff: [Double] = [0.4, 1.0, 2.5]
-    /// Another try only starts this many seconds into a call; with each try taking at most
-    /// 15 s, a call that fails never takes much more than 20 s.
+    /// Another try only starts this many seconds into a call; with a try that gets no data
+    /// giving up after 15 s, a call that fails never takes much more than 20 s.
     private static let retryWindow: Double = 5
 
     /// One request, tried again a few times when the network fails in a way that passes

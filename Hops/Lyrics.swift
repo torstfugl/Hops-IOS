@@ -224,7 +224,7 @@ enum LyricsService {
         let c = URLSessionConfiguration.ephemeral
         // Fail rather than wait when offline: the lyrics view shows none and asks again later.
         c.timeoutIntervalForRequest = 12
-        c.timeoutIntervalForResource = 15
+        c.timeoutIntervalForResource = 30
         return URLSession(configuration: c)
     }()
 
