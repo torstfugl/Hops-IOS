@@ -181,9 +181,13 @@ private final class TTMLParser: NSObject, XMLParserDelegate {
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
         guard inP else { return }
+        // Text outside any timed span (directly in the line, or in an untimed wrapper such as
+        // the background-vocals span) separates words: note the space before the next one.
+        if spans.last?.begin == nil, !parts.isEmpty, string.contains(where: { $0 == " " || $0 == "\n" }) {
+            spaceAfterLast = true
+        }
         if spans.isEmpty {
             loose += string
-            if !parts.isEmpty, string.contains(where: { $0 == " " || $0 == "\n" }) { spaceAfterLast = true }
         } else {
             spans[spans.count - 1].text += string
         }

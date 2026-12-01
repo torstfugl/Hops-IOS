@@ -13,6 +13,9 @@ final class LyricsModel: ObservableObject {
     private var cache: [String: Lyrics] = [:]
     private var missing: Set<String> = []
 
+    /// The song's length isn't known yet (it is needed to match lyrics): show it loading.
+    func waitForDuration() { state = .loading }
+
     func load(_ track: Track, duration: Double) async {
         if let hit = cache[track.id] { state = .found(hit); return }
         if missing.contains(track.id) { state = .none; return }
@@ -49,10 +52,20 @@ struct LyricsView: View {
                 if lyrics.sync == .none { PlainLyricsView(lyrics: lyrics) } else { SyncedLyricsView(lyrics: lyrics) }
             }
         }
-        .task(id: player.current?.id) {
+        .task(id: loadKey) {
             guard let t = player.current else { return }
-            await model.load(t, duration: player.duration)
+            // A song played from a card has no length until its stream is resolved; asking
+            // without one finds nothing on LRCLib and would remember the song as having none.
+            let length = t.duration ?? player.duration
+            guard length > 0 else { model.waitForDuration(); return }
+            await model.load(t, duration: length)
         }
+    }
+
+    /// Changes with the song, and once more when its length becomes known.
+    private var loadKey: String {
+        let known = (player.current?.duration ?? player.duration) > 0
+        return "\(player.current?.id ?? "")|\(known)"
     }
 }
 
@@ -109,6 +122,10 @@ private struct SyncedLyricsView: View {
                 .onChange(of: active) { new in
                     guard let new else { return }
                     withAnimation(.easeInOut(duration: 0.55)) { proxy.scrollTo(new, anchor: UnitPoint(x: 0.5, y: 0.3)) }
+                }
+                // Opened mid-song: start at the line being sung, not at the top.
+                .onAppear {
+                    if let active { proxy.scrollTo(active, anchor: UnitPoint(x: 0.5, y: 0.3)) }
                 }
             }
         }
