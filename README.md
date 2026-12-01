@@ -19,7 +19,7 @@ Not planned: jam, scrobbling, equalizer.
 ## Building without a Mac
 
 The workflow `.github/workflows/ios.yml` builds an **unsigned** `Hops.ipa` on a GitHub
-macOS runner (Actions → "iOS build" → Run workflow, or push to `main`) and
+macOS runner (Actions → "iOS build" → Run workflow; it does not run on push) and
 uploads it as the `Hops-unsigned-ipa` artifact. The Xcode project is generated from
 `project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen), so no
 `.xcodeproj` is committed. This repo is public, so macOS runner minutes are free.
