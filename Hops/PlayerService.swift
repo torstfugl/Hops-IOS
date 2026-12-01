@@ -82,6 +82,7 @@ final class PlayerService: ObservableObject {
     private func replaceQueue(_ tracks: [Track], startingAt i: Int, shuffled: Bool) {
         guard tracks.indices.contains(i) else { return }
         queueGeneration += 1
+        failuresInARow = 0
         radioStart = nil
         shuffle = shuffled
         if shuffled {
@@ -185,7 +186,11 @@ final class PlayerService: ObservableObject {
         queue.remove(atOffsets: IndexSet(offsets.map { $0 + index + 1 }))
     }
 
-    func jump(to i: Int) { if queue.indices.contains(i) { start(index: i) } }
+    func jump(to i: Int) {
+        guard queue.indices.contains(i) else { return }
+        failuresInARow = 0
+        start(index: i)
+    }
 
     func remove(at offsets: IndexSet) {
         let currentID = current?.id
@@ -193,10 +198,18 @@ final class PlayerService: ObservableObject {
         if let currentID, let i = queue.firstIndex(where: { $0.id == currentID }) { index = i }
     }
 
-    func togglePlay() { isPlaying ? pause() : resume() }
+    /// By what the user asked for, not `isPlaying`: while a song loads nothing plays yet,
+    /// and the button should pause it, not load it again.
+    func togglePlay() { wantsPlayback ? pause() : resume() }
 
     func resume() {
-        if player.currentItem == nil, current != nil { start(index: index); return }
+        resumeAfterInterruption = false
+        if player.currentItem == nil, current != nil {
+            // Still loading: it plays once ready (begin() checks wantsPlayback).
+            if isLoading { wantsPlayback = true; return }
+            start(index: index)
+            return
+        }
         wantsPlayback = true
         activateSession()
         player.play()
@@ -204,13 +217,18 @@ final class PlayerService: ObservableObject {
 
     func pause() {
         wantsPlayback = false
+        resumeAfterInterruption = false
         player.pause()
         releaseDuckingSoon()
     }
 
-    func next() { advance(auto: false) }
+    func next() {
+        failuresInARow = 0
+        advance(auto: false)
+    }
 
     func previous() {
+        failuresInARow = 0
         if position > 3 || index == 0 { seek(to: 0) } else { start(index: index - 1) }
     }
 
@@ -240,11 +258,13 @@ final class PlayerService: ObservableObject {
 
     // MARK: Starting a song
 
-    private func start(index i: Int) {
+    /// Load and play song `i`; with `play` false, load it ready for Play without playing.
+    private func start(index i: Int, play: Bool = true) {
         guard queue.indices.contains(i) else { return }
         index = i
         loadTask?.cancel()
-        wantsPlayback = true
+        wantsPlayback = play
+        if play { resumeAfterInterruption = false }
         // The old item's observers go with it: a late failure of it mustn't act on this song.
         itemObservers.removeAll()
         if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
@@ -390,9 +410,15 @@ final class PlayerService: ObservableObject {
         isLoading = false
         failuresInARow += 1
         errorMessage = error.localizedDescription
-        // Skip an unplayable song, but not forever. Stopping here also hands back the other
-        // app's volume and keeps an interruption's end from restarting this song.
-        if failuresInARow < 3, queue.indices.contains(index + 1) { start(index: index + 1) } else { pause() }
+        // Skip an unplayable song, but not forever, and not when the user has paused. Stopping
+        // here also hands back the other app's volume and keeps an interruption's end from
+        // restarting this song.
+        if wantsPlayback, failuresInARow < 3, queue.indices.contains(index + 1) {
+            start(index: index + 1)
+        } else {
+            failuresInARow = 0
+            pause()
+        }
     }
 
     private func advance(auto: Bool) {
@@ -412,7 +438,8 @@ final class PlayerService: ObservableObject {
                 guard let self else { return }
                 // Something else was chosen meanwhile: that wins.
                 guard self.queueGeneration == generation, self.current?.id == last.id else { return }
-                if self.queue.indices.contains(self.index + 1) { self.start(index: self.index + 1) }
+                // Paused while waiting (headphones out, Siri): the next song is made ready, not played.
+                if self.queue.indices.contains(self.index + 1) { self.start(index: self.index + 1, play: self.wantsPlayback) }
                 else { self.pause(); self.seek(to: 0) }
             }
         } else {
@@ -549,18 +576,16 @@ final class PlayerService: ObservableObject {
                 guard let self, let raw, let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
                 switch type {
                 case .began:
+                    // Nothing may start playing during it (a load finishing, autoplay), and if
+                    // it never ends (another app took over) it stays stopped.
                     self.resumeAfterInterruption = self.wantsPlayback
+                    self.wantsPlayback = false
                 case .ended:
                     // Resume only what the interruption stopped, not a song the user had paused.
                     let shouldResume = opts.map { AVAudioSession.InterruptionOptions(rawValue: $0).contains(.shouldResume) } ?? false
-                    let playAgain = shouldResume && self.resumeAfterInterruption && self.wantsPlayback
+                    let playAgain = shouldResume && self.resumeAfterInterruption
                     self.resumeAfterInterruption = false
-                    if playAgain {
-                        self.resume()
-                    } else if !self.isPlaying {
-                        // Not resumed: it stays stopped, and a later interruption won't start it.
-                        self.wantsPlayback = false
-                    }
+                    if playAgain { self.resume() }
                 @unknown default:
                     break
                 }
