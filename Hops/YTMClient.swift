@@ -313,9 +313,9 @@ actor YTMClient {
     }
 
     /// "12M plays", "1.2M views": a count where a row might hold an album.
+    /// A number first, so names such as "Child's Play" or "Point of View" aren't counts.
     static func isCount(_ s: String) -> Bool {
-        let t = s.lowercased()
-        return [" plays", " play", " views", " view"].contains { t.hasSuffix($0) }
+        s.range(of: #"^[\d.,]+[KMB]?\s+(plays?|views?)$"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     static func listItem(_ r: JSON) -> Track? {
