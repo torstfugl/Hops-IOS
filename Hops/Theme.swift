@@ -51,7 +51,8 @@ final class Theme: ObservableObject {
     @Published private(set) var artSmall: UIImage?
 
     private var artURL: URL?
-    private final class ArtInfo {
+    /// Immutable, so it can come back from the decoding task.
+    private final class ArtInfo: @unchecked Sendable {
         let color: UIColor
         let small: UIImage
         init(color: UIColor, small: UIImage) { self.color = color; self.small = small }
@@ -106,13 +107,18 @@ final class Theme: ObservableObject {
             BackdropEngine.shared.setCover(hit.small)
             return
         }
-        guard let (data, _) = try? await URLSession.shared.data(from: url),
-              let image = UIImage(data: data), let c = ArtPalette.dominant(image) else { return }
-        let small = image.shrunk(to: 64)
-        Self.cache.setObject(ArtInfo(color: c, small: small), forKey: url as NSURL)
+        guard let (data, _) = try? await URLSession.shared.data(from: url) else { return }
+        // Decoding the cover, reading its colour and shrinking it take several ms: off the
+        // main thread, which would otherwise stutter on every song change.
+        let decoded = await Task.detached(priority: .utility) { () -> ArtInfo? in
+            guard let image = UIImage(data: data), let c = ArtPalette.dominant(image) else { return nil }
+            return ArtInfo(color: c, small: image.shrunk(to: 64))
+        }.value
+        guard let info = decoded else { return }
+        Self.cache.setObject(info, forKey: url as NSURL)
         if artURL == url {
-            withAnimation(.easeInOut(duration: 0.8)) { art = c; artSmall = small }
-            BackdropEngine.shared.setCover(small)
+            withAnimation(.easeInOut(duration: 0.8)) { art = info.color; artSmall = info.small }
+            BackdropEngine.shared.setCover(info.small)
         }
     }
 
