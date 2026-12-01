@@ -14,6 +14,9 @@ struct SearchView: View {
     @State private var error: String?
     /// Bumped by every search, so that only the latest one's answer is shown.
     @State private var searchRun = 0
+    /// Bumped when a search's answer lands (not while it loads), so the results list starts
+    /// afresh: back at the top, with no row keeping the cover of the result it showed before.
+    @State private var resultsVersion = 0
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -99,6 +102,7 @@ struct SearchView: View {
             // rebuild the list: while the next answer loads the old results stay, dimmed and
             // out of reach, under a small spinner, instead of the page blanking.
             results
+                .id(resultsVersion)
                 .opacity(resultsOpacity)
                 .allowsHitTesting(!loading)
                 .overlay(alignment: .top) { resultsSpinner }
@@ -200,6 +204,7 @@ struct SearchView: View {
             // A newer search (a retry, another filter or query) has started: its answer wins.
             guard run == searchRun else { return }
             rows = found
+            resultsVersion += 1
         } catch {
             guard run == searchRun else { return }
             rows = []
