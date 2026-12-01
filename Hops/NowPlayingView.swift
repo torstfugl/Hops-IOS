@@ -30,7 +30,7 @@ struct NowPlayingView: View {
 
     var body: some View {
         ZStack {
-            AmbientTint(dim: 0.55)
+            AmbientTint(dim: 0.55, onTop: true)
             LinearGradient(colors: [.black.opacity(0.1), .black.opacity(0.55)], startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
             VStack(spacing: 14) {

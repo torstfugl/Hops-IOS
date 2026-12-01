@@ -235,6 +235,8 @@ struct BackdropView: UIViewRepresentable {
 struct AmbientTint: View {
     var tab: AppTab?
     var dim: Float = 0.42
+    /// Now Playing's own backdrop: the screens under its sheet pause while it's up.
+    var onTop = false
 
     @EnvironmentObject private var theme: Theme
     @EnvironmentObject private var ui: UIState
@@ -244,15 +246,22 @@ struct AmbientTint: View {
     @AppStorage("coverBackground") private var coverBackground = true
     @State private var visible = true
 
-    init(tab: AppTab? = nil, dim: Float = 0.42) {
+    init(tab: AppTab? = nil, dim: Float = 0.42, onTop: Bool = false) {
         self.tab = tab
         self.dim = dim
+        self.onTop = onTop
+    }
+
+    private var active: Bool {
+        guard visible, scenePhase == .active else { return false }
+        if onTop { return true }
+        return !player.showNowPlaying && (tab == nil || ui.tab == tab)
     }
 
     var body: some View {
         Group {
             if coverBackground, scheme == .dark, BackdropEngine.shared.ready {
-                BackdropView(dim: dim, active: visible && scenePhase == .active && (tab == nil || ui.tab == tab), playing: player.isPlaying)
+                BackdropView(dim: dim, active: active, playing: player.isPlaying)
             } else {
                 LinearGradient(
                     colors: [theme.ambient.opacity(scheme == .dark ? 0.95 : 0.3), Color(.systemBackground)],

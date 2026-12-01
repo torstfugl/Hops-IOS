@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 import UIKit
 
@@ -238,6 +239,11 @@ private struct AccentToggleBody: View {
             .animation(.spring(response: 0.3, dampingFraction: 0.8), value: configuration.isOn)
             .onTapGesture { configuration.isOn.toggle() }
         }
+        // Drawn by hand, so tell VoiceOver what the system switch would: a button that's on or off.
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(configuration.isOn ? "On" : "Off")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { configuration.isOn.toggle() }
     }
 }
 
