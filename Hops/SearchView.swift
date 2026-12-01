@@ -215,7 +215,7 @@ struct SearchView: View {
     /// List row doesn't hand one's tap to the other) opens the song menu.
     private func songRow(_ t: Track, in songs: [Track]) -> some View {
         HStack(spacing: 4) {
-            Button { player.play(t, in: songs) } label: { TrackRow(track: t, highlighted: player.current?.id == t.id) }
+            Button { player.play(t, in: songs) } label: { TrackRow(track: t, highlighted: player.current?.id == t.id).foregroundStyle(.primary) }
                 .buttonStyle(.borderless)
             SongMoreButton(track: t)
         }

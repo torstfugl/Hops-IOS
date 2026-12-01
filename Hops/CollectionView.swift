@@ -130,7 +130,7 @@ struct CollectionView: View {
         let highlighted: Bool = player.current?.id == t.id
         return HStack(spacing: 4) {
             Button { player.play(t, in: c.tracks) } label: {
-                TrackRow(track: t, highlighted: highlighted, number: number)
+                TrackRow(track: t, highlighted: highlighted, number: number).foregroundStyle(.primary)
             }
             .buttonStyle(.borderless)
             SongMoreButton(track: t, context: menuContext, onRemoved: { dropRow($0) })

@@ -132,13 +132,12 @@ final class SongActionCenter: ObservableObject {
     func requestAddToPlaylist(_ track: Track) {
         guard requireSignIn("add to playlists") else { return }
         let request = PickerRequest(track: track)
-        let overNowPlaying: Bool = player?.showNowPlaying ?? false
         // A moment's wait, so the menu it was chosen in has closed: a sheet asked for while a
         // menu is still on its way out can fail to show.
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard let self else { return }
-            if overNowPlaying {
+            if self.player?.showNowPlaying ?? false {
                 self.nowPlayingPicker = request
             } else {
                 self.rootPicker = request

@@ -89,7 +89,7 @@ struct LibraryView: View {
         let highlighted: Bool = player.current?.id == track.id
         return HStack(spacing: 4) {
             Button { player.play(track, in: player.recent) } label: {
-                TrackRow(track: track, highlighted: highlighted)
+                TrackRow(track: track, highlighted: highlighted).foregroundStyle(.primary)
             }
             .buttonStyle(.borderless)
             SongMoreButton(track: track)
