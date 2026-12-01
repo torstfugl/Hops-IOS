@@ -171,7 +171,7 @@ struct NowPlayingView: View {
 
     private var controls: some View {
         HStack(spacing: 34) {
-            Button { player.shuffle.toggle() } label: {
+            Button { player.toggleShuffle() } label: {
                 Image(systemName: "shuffle").foregroundColor(player.shuffle ? .accentColor : .white.opacity(0.6))
             }
             Button { player.previous() } label: { Image(systemName: "backward.fill").font(.title) }

@@ -26,7 +26,9 @@ final class PlayerService: ObservableObject {
     /// The first song autoplay added to the queue (shown under an "Autoplay" label).
     @Published private(set) var radioStart: String?
     @Published private(set) var recent: [Track] = PlayerService.loadRecent()
-    @Published var shuffle = false
+    /// Shuffle reorders the songs after the one playing, as the desktop app does; turning it
+    /// off puts them back in their first order.
+    @Published private(set) var shuffle = false
     @Published var repeatMode: RepeatMode = .off
 
     var current: Track? { queue.indices.contains(index) ? queue[index] : nil }
@@ -42,6 +44,14 @@ final class PlayerService: ObservableObject {
     private var artwork: (id: String, art: MPMediaItemArtwork)?
     private var fetchingRadio = false
     private var failuresInARow = 0
+    /// Bumped whenever the queue is replaced, so radio songs fetched for an older queue
+    /// aren't added to the new one.
+    private var queueGeneration = 0
+    /// The queue as it was before shuffling, to put the order back.
+    private var unshuffled: [Track]?
+    /// Whether the user wants music playing: an interruption (a call, Siri) only resumes
+    /// what was playing, and a pause by the user stays paused.
+    private var wantsPlayback = false
 
     init() {
         configureAudioSession()
@@ -53,17 +63,58 @@ final class PlayerService: ObservableObject {
     // MARK: Queue control
 
     func play(_ track: Track, in tracks: [Track]) {
-        queue = tracks
-        radioStart = nil
-        start(index: tracks.firstIndex(of: track) ?? 0)
+        let i = tracks.firstIndex(of: track) ?? 0
+        replaceQueue(tracks, startingAt: i, shuffled: shuffle)
     }
 
     /// Play an album or playlist from its start, or shuffled.
     func playCollection(_ tracks: [Track], shuffled: Bool) {
         guard !tracks.isEmpty else { return }
+        replaceQueue(tracks, startingAt: shuffled ? Int.random(in: 0..<tracks.count) : 0, shuffled: shuffled)
+    }
+
+    /// A new queue, played from `i`. Shuffled, the chosen song comes first and the rest follow
+    /// in random order.
+    private func replaceQueue(_ tracks: [Track], startingAt i: Int, shuffled: Bool) {
+        guard tracks.indices.contains(i) else { return }
+        queueGeneration += 1
+        radioStart = nil
         shuffle = shuffled
-        let first = shuffled ? tracks.randomElement()! : tracks[0]
-        play(first, in: tracks)
+        if shuffled {
+            unshuffled = tracks
+            var rest = tracks
+            let first = rest.remove(at: i)
+            queue = [first] + rest.shuffled()
+            start(index: 0)
+        } else {
+            unshuffled = nil
+            queue = tracks
+            start(index: i)
+        }
+    }
+
+    func toggleShuffle() {
+        shuffle.toggle()
+        guard index + 1 < queue.count else {
+            unshuffled = shuffle ? queue : nil
+            return
+        }
+        if shuffle {
+            unshuffled = queue
+            let rest = Array(queue[(index + 1)...]).shuffled()
+            queue.replaceSubrange((index + 1)..., with: rest)
+        } else {
+            // Back in the order they were in; songs added since keep theirs, after those.
+            let original = unshuffled ?? []
+            unshuffled = nil
+            var position = [String: Int]()
+            for (i, t) in original.enumerated() where position[t.id] == nil { position[t.id] = i }
+            let rest = Array(queue[(index + 1)...]).enumerated().sorted { a, b in
+                let pa = position[a.element.id] ?? Int.max, pb = position[b.element.id] ?? Int.max
+                return pa != pb ? pa < pb : a.offset < b.offset
+            }.map { $0.element }
+            queue.replaceSubrange((index + 1)..., with: rest)
+        }
     }
 
     func playNext(_ track: Track) {
@@ -99,11 +150,16 @@ final class PlayerService: ObservableObject {
 
     func resume() {
         if player.currentItem == nil, current != nil { start(index: index); return }
+        wantsPlayback = true
         activateSession()
         player.play()
     }
 
-    func pause() { player.pause() }
+    func pause() {
+        wantsPlayback = false
+        player.pause()
+        releaseDuckingSoon()
+    }
 
     func next() { advance(auto: false) }
 
@@ -112,6 +168,9 @@ final class PlayerService: ObservableObject {
     }
 
     func seek(to seconds: Double) {
+        // Show the new position at once, so the seek bar doesn't jump back while AVPlayer seeks.
+        position = max(0, seconds)
+        clock.position = max(0, seconds)
         let t = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
         player.seek(to: t, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor in
@@ -138,6 +197,10 @@ final class PlayerService: ObservableObject {
         guard queue.indices.contains(i) else { return }
         index = i
         loadTask?.cancel()
+        wantsPlayback = true
+        // The old item's observers go with it: a late failure of it mustn't act on this song.
+        itemObservers.removeAll()
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
         isLoading = true
         errorMessage = nil
         position = 0
@@ -159,11 +222,15 @@ final class PlayerService: ObservableObject {
                     await self.begin(url: url, progressive: true, from: 0)
                 } else if let manifest = stream.hlsManifest {
                     let hls = try await YTMClient.shared.hlsAudioPlaylist(manifest)
+                    try Task.checkCancellation()
                     await self.begin(url: hls, progressive: false, from: 0)
                 }
-            } catch is CancellationError {
             } catch {
-                self?.failed(error)
+                // A newer song cancelled this load (URLSession reports that as URLError
+                // .cancelled): not a failure, and no reason to skip ahead.
+                if isCancellation(error) || Task.isCancelled { return }
+                guard let self, self.current?.id == track.id else { return }
+                self.failed(error)
             }
         }
         topUpRadioIfNeeded()
@@ -174,18 +241,22 @@ final class PlayerService: ObservableObject {
     /// three figures the middle one wins, with two YouTube's, and AVPlayer's only when it
     /// is all there is.
     private static func settle(list: Double?, stream: Double?, item: Double?, fallback: Double) -> Double {
-        let known = [list, stream, item].compactMap { $0 }.filter { $0 > 0 }
+        let usable = { (d: Double?) -> Double? in d.flatMap { $0 > 0 && $0.isFinite ? $0 : nil } }
+        let (l, s, i) = (usable(list), usable(stream), usable(item))
+        let known = [l, s, i].compactMap { $0 }
         switch known.count {
         case 0: return fallback
         case 1: return known[0]
-        case 2: return stream ?? list ?? item ?? fallback
+        case 2: return s ?? l ?? i ?? fallback
         default: return known.sorted()[1]
         }
     }
 
     private func begin(url: URL, progressive: Bool, from seconds: Double) async {
-        usingProgressive = progressive
         let ua = await YTMClient.shared.userAgentForPlayback
+        // Another song started while this one was waiting: leave the player to it.
+        guard !Task.isCancelled else { return }
+        usingProgressive = progressive
         // "AVURLAssetHTTPHeaderFieldsKey" is the long-standing (undocumented) option for request headers.
         let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": ["User-Agent": ua]])
         let item = AVPlayerItem(asset: asset)
@@ -217,6 +288,7 @@ final class PlayerService: ObservableObject {
         activateSession()
         player.replaceCurrentItem(with: item)
         if seconds > 0 { _ = await player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600)) }
+        guard !Task.isCancelled else { return }
         player.play()
     }
 
@@ -235,9 +307,10 @@ final class PlayerService: ObservableObject {
                 try Task.checkCancellation()
                 guard let self, self.current?.id == id else { return }
                 await self.begin(url: hls, progressive: false, from: seconds)
-            } catch is CancellationError {
             } catch {
-                self?.failed(error)
+                if isCancellation(error) || Task.isCancelled { return }
+                guard let self, self.current?.id == id else { return }
+                self.failed(error)
             }
         }
     }
@@ -270,19 +343,18 @@ final class PlayerService: ObservableObject {
     private func advance(auto: Bool) {
         guard !queue.isEmpty else { return }
         if auto && repeatMode == .one { start(index: index); return }
-        if shuffle, queue.count > 1 {
-            var n = index
-            while n == index { n = Int.random(in: 0..<queue.count) }
-            start(index: n)
-        } else if index + 1 < queue.count {
+        if index + 1 < queue.count {
             start(index: index + 1)
         } else if repeatMode == .all {
             start(index: 0)
         } else if Self.autoplay, let last = current {
             // End of the queue: keep going with songs like the last one.
+            let generation = queueGeneration
             Task { [weak self] in
                 guard let self else { return }
-                await self.appendRadio(after: last)
+                await self.appendRadio(after: last, generation: generation)
+                // Something else was chosen meanwhile: that wins.
+                guard self.queueGeneration == generation, self.current?.id == last.id else { return }
                 if self.queue.indices.contains(self.index + 1) { self.start(index: self.index + 1) }
                 else { self.pause(); self.seek(to: 0) }
             }
@@ -320,14 +392,15 @@ final class PlayerService: ObservableObject {
 
     private func topUpRadioIfNeeded() {
         guard Self.autoplay, let track = current, queue.count - index <= 2 else { return }
-        Task { await appendRadio(after: track) }
+        let generation = queueGeneration
+        Task { await appendRadio(after: track, generation: generation) }
     }
 
-    private func appendRadio(after track: Track) async {
-        guard !fetchingRadio else { return }
+    private func appendRadio(after track: Track, generation: Int) async {
+        guard !fetchingRadio, queueGeneration == generation else { return }
         fetchingRadio = true
         defer { fetchingRadio = false }
-        guard let songs = try? await YTMClient.shared.radio(for: track.id) else { return }
+        guard let songs = try? await YTMClient.shared.radio(for: track.id), queueGeneration == generation else { return }
         let known = Set(queue.map(\.id))
         let fresh = songs.filter { !known.contains($0.id) }
         if radioStart == nil, let first = fresh.first { radioStart = first.id }
@@ -391,6 +464,17 @@ final class PlayerService: ObservableObject {
         try? AVAudioSession.sharedInstance().setActive(true)
     }
 
+    /// With "Lower its volume", the other app stays quiet for as long as Hops' audio session
+    /// is active: once paused, hand the volume back (after a moment, so the player has stopped).
+    private func releaseDuckingSoon() {
+        guard Self.audioMode == "duck" else { return }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard let self, !self.wantsPlayback, !self.isPlaying else { return }
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+    }
+
     private func observeSystem() {
         let nc = NotificationCenter.default
         nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
@@ -398,7 +482,8 @@ final class PlayerService: ObservableObject {
             let opts = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
             Task { @MainActor in
                 guard let self, let raw, let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
-                if type == .ended, let opts, AVAudioSession.InterruptionOptions(rawValue: opts).contains(.shouldResume) {
+                // Resume only what the interruption stopped, not a song the user had paused.
+                if type == .ended, self.wantsPlayback, let opts, AVAudioSession.InterruptionOptions(rawValue: opts).contains(.shouldResume) {
                     self.resume()
                 }
             }
