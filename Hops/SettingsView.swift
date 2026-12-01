@@ -11,6 +11,7 @@ struct SettingsView: View {
     @AppStorage("ambientLight") private var ambientLight = true
     @AppStorage("autoHideControls") private var autoHideControls = true
     @AppStorage("seekKnobAlways") private var seekKnobAlways = false
+    @AppStorage("perfOverlay") private var perfOverlay = false
     @State private var confirmSignOut = false
 
     var body: some View {
@@ -84,6 +85,12 @@ struct SettingsView: View {
 
                 Section("Lyrics") {
                     Text("Word-by-word lyrics from Unison, line-synced lyrics from LRCLib, and YouTube Music's own as a fallback.")
+                        .font(.footnote).foregroundColor(.secondary)
+                }
+
+                Section("Developer") {
+                    Toggle("Performance overlay", isOn: $perfOverlay)
+                    Text("Frame rate, dropped frames, main-thread stalls and the animated background's cost, in a small box at the top.")
                         .font(.footnote).foregroundColor(.secondary)
                 }
 

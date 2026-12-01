@@ -7,6 +7,7 @@ struct HopsApp: App {
     @StateObject private var theme = Theme()
     @StateObject private var ui = UIState()
     @AppStorage("appearance") private var appearance = "dark"
+    @AppStorage("perfOverlay") private var perfOverlay = false
 
     private var scheme: ColorScheme? {
         switch appearance {
@@ -32,6 +33,8 @@ struct HopsApp: App {
                 .accentColor(theme.accent)
                 .toggleStyle(AccentToggleStyle())
                 .preferredColorScheme(scheme)
+                .onAppear { PerfOverlayController.shared.setEnabled(perfOverlay, ui: ui, player: player) }
+                .onChange(of: perfOverlay) { PerfOverlayController.shared.setEnabled($0, ui: ui, player: player) }
         }
     }
 }
