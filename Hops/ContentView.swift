@@ -170,8 +170,17 @@ struct RouteView: View {
 /// A cover: decoded off the main thread, downsized to what it's drawn at, and remembered.
 struct Artwork: View {
     let url: URL?
-    var pixels: CGFloat = 420
+    let pixels: CGFloat
     @State private var image: UIImage?
+
+    init(url: URL?, pixels: CGFloat = 420) {
+        self.url = url
+        self.pixels = pixels
+        // Already decoded: shown on the first frame, instead of the placeholder for a frame
+        // or two until the task below runs (a blink on Now Playing's morph and on rows
+        // scrolled back into view).
+        _image = State(initialValue: url.flatMap { ImageCache.cached($0, pixels: pixels) })
+    }
 
     var body: some View {
         ZStack {

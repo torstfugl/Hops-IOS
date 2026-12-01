@@ -26,6 +26,11 @@ struct NowPlayingView: View {
     @State private var controlsVisible = true
     @State private var hideTask: Task<Void, Never>?
     @State private var editMode: EditMode = .inactive
+    /// The pane whose content (lyrics, queue) is mounted. It follows `pane` a moment after the
+    /// morph has started, so the lyrics' timeline, their network load and the queue's list are
+    /// not set up in the frames the cover and title are moving in.
+    @State private var mounted: NowPlayingPane = .art
+    @State private var revealTask: Task<Void, Never>?
     @Namespace private var morph
 
     private var artSide: CGFloat { min(UIScreen.main.bounds.width - 56, 460) }
@@ -39,19 +44,10 @@ struct NowPlayingView: View {
                 if pane == .art { Spacer(minLength: 0) }
                 header.padding(.horizontal, 28)
                 Group {
-                    switch pane {
-                    case .art:
+                    if pane != .art && mounted == pane {
+                        paneContent.transition(.opacity)
+                    } else {
                         Spacer(minLength: 0)
-                    case .lyrics:
-                        LyricsView()
-                            .mask(
-                                LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.06),
-                                                       .init(color: .black, location: 0.9), .init(color: .clear, location: 1)],
-                                               startPoint: .top, endPoint: .bottom)
-                            )
-                            .transition(.opacity)
-                    case .queue:
-                        queuePane.transition(.opacity)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -64,21 +60,57 @@ struct NowPlayingView: View {
                 }
                 .opacity(controlsVisible ? 1 : 0)
                 .allowsHitTesting(controlsVisible)
+                // Only the lyrics and queue buttons' tint changes here on a pane switch: a short
+                // fade, not the morph's spring.
+                .animation(.easeInOut(duration: 0.2), value: pane)
             }
             .padding(.top, 26)
+            // The morph's spring covers the header and the pane content only, not the backdrop.
+            .animation(paneAnimation, value: pane)
         }
         .foregroundColor(.white)
         .preferredColorScheme(.dark)
-        .animation(paneAnimation, value: pane)
         .simultaneousGesture(TapGesture().onEnded { poke() })
         .onAppear { poke() }
+        .onDisappear { revealTask?.cancel() }
         .onChange(of: pane) { _ in poke() }
         .onChange(of: player.isPlaying) { _ in poke() }
     }
 
     /// The cover and title morph between the layouts; with Reduce Motion the panes just switch.
     private var paneAnimation: Animation? {
-        reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.86)
+        reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.86)
+    }
+
+    /// Switches pane. The new pane's content fades in once the morph is mostly done (with
+    /// Reduce Motion there is no morph: it shows at once).
+    private func select(_ target: NowPlayingPane) {
+        revealTask?.cancel()
+        revealTask = nil
+        pane = target
+        if target == .art || reduceMotion {
+            mounted = target
+            return
+        }
+        mounted = .art
+        revealTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            if Task.isCancelled { return }
+            withAnimation(.easeOut(duration: 0.3)) { mounted = target }
+        }
+    }
+
+    @ViewBuilder private var paneContent: some View {
+        if pane == .lyrics {
+            LyricsView()
+                .mask(
+                    LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.06),
+                                           .init(color: .black, location: 0.9), .init(color: .clear, location: 1)],
+                                   startPoint: .top, endPoint: .bottom)
+                )
+        } else {
+            queuePane
+        }
     }
 
     /// Controls show on any touch and, on the lyrics, fade away after a few seconds.
@@ -97,32 +129,59 @@ struct NowPlayingView: View {
     @ViewBuilder private var header: some View {
         if pane == .art {
             VStack(alignment: .leading, spacing: 18) {
-                cover(side: artSide)
+                bigCover
                 titleBlock
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             HStack(spacing: 12) {
-                cover(side: 52)
+                smallCover
                 titleBlock
                 Spacer(minLength: 0)
             }
         }
     }
 
+    /// The cover itself, the one view that morphs between the layouts. Both layouts ask for
+    /// the same decoded image (one `pixels`), so the morph never waits on a load or a decode.
+    private func coverArt(shown: CGFloat, corner: CGFloat) -> some View {
+        Artwork(url: player.current?.thumbnail, pixels: 900)
+            .matchedGeometryEffect(id: "cover", in: morph)
+            .frame(width: shown, height: shown)
+            .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+    }
+
     /// Paused, the big cover eases back a little (as in Apple Music). The shrink is the
     /// matched view's own frame, so a pane switch while paused morphs from the size shown
     /// (no jump); the outer frame keeps the slot's size, so the title below doesn't move.
-    private func cover(side: CGFloat) -> some View {
-        let big = pane == .art
-        let shown = side * coverScale(big: big)
-        return Artwork(url: player.current?.thumbnail, pixels: 900)
-            .matchedGeometryEffect(id: "cover", in: morph)
-            .frame(width: shown, height: shown)
-            .clipShape(RoundedRectangle(cornerRadius: big ? 14 : 8, style: .continuous))
-            .shadow(color: big && ambientLight ? theme.glow.opacity(0.55) : .black.opacity(0.35), radius: big ? 40 : 6, y: big ? 12 : 2)
+    /// The glow is a view of its own behind the cover that stays where it is and fades with
+    /// the layout, so the moving cover carries no large shadow to blur again every frame.
+    private var bigCover: some View {
+        let shown = artSide * coverScale(big: true)
+        return ZStack {
+            coverGlow(side: shown)
+            coverArt(shown: shown, corner: 14)
+        }
+        .frame(width: artSide, height: artSide)
+        .animation(.spring(response: 0.45, dampingFraction: 0.75), value: player.wantsPlayback)
+    }
+
+    private var smallCover: some View {
+        coverArt(shown: 52, corner: 8)
+            .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
+            .frame(width: 52, height: 52)
+    }
+
+    /// The ambient light behind the big cover (a dark shadow when it is switched off).
+    private func coverGlow(side: CGFloat) -> some View {
+        let color: Color = ambientLight ? theme.glow.opacity(0.55) : .black.opacity(0.35)
+        return RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .fill(color)
             .frame(width: side, height: side)
-            .animation(.spring(response: 0.45, dampingFraction: 0.75), value: player.wantsPlayback)
+            .offset(y: 12)
+            .blur(radius: 40)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
     private func coverScale(big: Bool) -> CGFloat {
@@ -136,7 +195,9 @@ struct NowPlayingView: View {
             Text(player.current?.subtitle ?? "").foregroundColor(.white.opacity(0.65)).lineLimit(1)
             if let e = player.errorMessage { Text(e).font(.caption).foregroundColor(.red) }
         }
-        .matchedGeometryEffect(id: "title", in: morph)
+        // Only its position follows the morph: the text keeps its own size, so it isn't
+        // wrapped and laid out again at every frame's width (the two copies cross-fade).
+        .matchedGeometryEffect(id: "title", in: morph, properties: .position, anchor: .topLeading)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -260,7 +321,7 @@ struct NowPlayingView: View {
     private func paneButton(_ icon: String, _ target: NowPlayingPane, label: String) -> some View {
         let on = pane == target
         let traits: AccessibilityTraits = on ? [.isButton, .isSelected] : .isButton
-        return Button { pane = on ? .art : target } label: {
+        return Button { select(on ? .art : target) } label: {
             Image(systemName: icon)
                 .foregroundColor(on ? .accentColor : .white.opacity(0.8))
                 .frame(width: 36, height: 36)
