@@ -12,6 +12,8 @@ struct SearchView: View {
     @State private var recents: [String] = SearchView.loadRecents()
     @State private var loading = false
     @State private var error: String?
+    /// Bumped by every search, so that only the latest one's answer is shown.
+    @State private var searchRun = 0
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -166,15 +168,17 @@ struct SearchView: View {
     private func runSearch() async {
         let query = submitted, chosen = filter
         guard !query.isEmpty else { return }
+        searchRun += 1
+        let run = searchRun
         loading = true
         error = nil
         do {
             let found = try await YTMClient.shared.search(query, filter: chosen)
-            // A newer search (another filter or query) has started: its answer wins.
-            guard query == submitted, chosen == filter else { return }
+            // A newer search (a retry, another filter or query) has started: its answer wins.
+            guard run == searchRun else { return }
             rows = found
         } catch {
-            guard query == submitted, chosen == filter else { return }
+            guard run == searchRun else { return }
             rows = []
             if !isCancellation(error) { self.error = error.localizedDescription }
         }
