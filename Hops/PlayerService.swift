@@ -250,6 +250,14 @@ final class PlayerService: ObservableObject {
             start(index: index)
             return
         }
+        // Play on a song that already reached its end plays it again (AVPlayer would do nothing).
+        if current != nil, let item = player.currentItem, item.status == .readyToPlay, atEnd(item) {
+            plog("play at end of song: moving on")
+            setWantsPlayback(true)
+            activateSession()
+            itemEnded()
+            return
+        }
         setWantsPlayback(true)
         activateSession()
         player.play()
@@ -267,6 +275,7 @@ final class PlayerService: ObservableObject {
     }
 
     func pause() {
+        plog("pause (was wanting \(wantsPlayback))")
         setWantsPlayback(false)
         resumeAfterInterruption = false
         player.pause()
@@ -323,6 +332,7 @@ final class PlayerService: ObservableObject {
     /// Load and play song `i`; with `play` false, load it ready for Play without playing.
     private func start(index i: Int, play: Bool = true) {
         guard queue.indices.contains(i) else { return }
+        plog("start #\(i) \(queue[i].title) play \(play) cached \(cachedStream(queue[i].id) != nil)")
         update(\.index, i)
         loadTask?.cancel()
         setWantsPlayback(play)
@@ -414,6 +424,7 @@ final class PlayerService: ObservableObject {
                 case .readyToPlay:
                     self.update(\.isLoading, false)
                     let d = item.duration.seconds
+                    self.plog("ready: player says \(d.isFinite ? Int(d) : -1)s, list \(Int(self.current?.duration ?? 0))s, stream \(Int(self.currentStream?.duration ?? 0))s")
                     self.update(\.duration, Self.settle(list: self.current?.duration, stream: self.currentStream?.duration, item: d.isFinite ? d : nil, fallback: self.duration))
                     self.updateNowPlayingInfo()
                     self.watchStall()
@@ -489,6 +500,7 @@ final class PlayerService: ObservableObject {
 
     /// The progressive URL died (some networks cut it off after 1 MiB): continue on HLS.
     private func fallBackToHLS(at seconds: Double) {
+        plog("HLS fallback at \(Int(seconds))s")
         guard usingProgressive, let manifest = currentStream?.hlsManifest, let id = current?.id else {
             failed(PlaybackError.noStream)
             return
@@ -527,7 +539,49 @@ final class PlayerService: ObservableObject {
         }
     }
 
+    private func plog(_ text: String) { PlaybackLog.shared.add(text) }
+
+    private var endCheck: Task<Void, Never>?
+    /// The item whose end was last handled, so the safety net and a late notification skip it.
+    private weak var endedItem: AVPlayerItem?
+
+    /// Whether the item sits at its end (by its own length or the settled one).
+    private func atEnd(_ item: AVPlayerItem) -> Bool {
+        let d = item.duration.seconds
+        let ends = [d, duration].filter { $0.isFinite && $0 > 1 }
+        guard let end = ends.min() else { return false }
+        let t = player.currentTime().seconds
+        return t.isFinite && t >= end - 0.75
+    }
+
+    /// Safety net: a song that reached its end and stopped, with nothing having moved on
+    /// (the end notification was missed, or acted on nothing), moves on after a moment.
+    private func scheduleEndCheck() {
+        endCheck?.cancel()
+        endCheck = nil
+        guard player.timeControlStatus == .paused, !isLoading, !itemPending,
+              let item = player.currentItem, item.status == .readyToPlay, atEnd(item),
+              endedItem !== item else { return }
+        // Nothing plays while this waits: keep the app awake in the background meanwhile.
+        holdBackground()
+        endCheck = Task { [weak self, weak item] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled, let self, let item,
+                  self.player.currentItem === item, !self.isLoading, !self.itemPending,
+                  self.player.timeControlStatus == .paused, item.status == .readyToPlay, self.atEnd(item),
+                  self.endedItem !== item else {
+                if let self, !self.wantsPlayback { self.releaseBackground() }
+                return
+            }
+            self.plog("song end was not handled (wants \(self.wantsPlayback)): moving on")
+            self.itemEnded()
+        }
+    }
+
     private func itemEnded() {
+        if let item = player.currentItem, endedItem === item { return }
+        endedItem = player.currentItem
+        plog("ended #\(index) \(current?.title ?? "?") wants \(wantsPlayback) pos \(Int(position))/\(Int(duration)) next \(upcomingTrack()?.title ?? "none")")
         // First of all, before anything else runs: nothing plays from here until the next song
         // does, and iOS suspends a background app that plays nothing. Every path below either
         // keeps it (a new load, the HLS fallback, autoplay's fetch) or releases it (pause, or
@@ -568,6 +622,7 @@ final class PlayerService: ObservableObject {
     }
 
     private func failed(_ error: Error) {
+        plog("failed: \(error.localizedDescription)")
         if retryUncached() { return }
         // Never kept: a replay fetches it afresh.
         if let id = current?.id { streams[id] = nil }
@@ -867,8 +922,10 @@ final class PlayerService: ObservableObject {
                     self.startedFromCache = false
                     self.releaseBackground()
                 }
+                if status != .playing { self.plog("player \(status == .paused ? "paused" : "waiting") at \(Int(self.position))/\(Int(self.duration)) wants \(self.wantsPlayback)") }
                 self.updateNowPlayingTiming()
                 self.watchStall()
+                self.scheduleEndCheck()
             }
             .store(in: &statusObservers)
 
@@ -945,6 +1002,7 @@ final class PlayerService: ObservableObject {
                 guard let self, let raw, let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
                 switch type {
                 case .began:
+                    PlaybackLog.shared.add("interruption began (wants \(self.wantsPlayback))")
                     // Nothing may start playing during it (a load finishing, autoplay), and if
                     // it never ends (another app took over) it stays stopped.
                     // Never lowered here: a second began (a call, then Siri) mustn't forget it.
@@ -954,6 +1012,7 @@ final class PlayerService: ObservableObject {
                     // Resume only what the interruption stopped, not a song the user had paused.
                     let shouldResume = opts.map { AVAudioSession.InterruptionOptions(rawValue: $0).contains(.shouldResume) } ?? false
                     // Also when the user pressed play during the call: it could not start then.
+                    PlaybackLog.shared.add("interruption ended (shouldResume \(shouldResume))")
                     let playAgain = shouldResume && (self.resumeAfterInterruption || self.wantsPlayback)
                     self.resumeAfterInterruption = false
                     if playAgain { self.resume() }
@@ -966,7 +1025,7 @@ final class PlayerService: ObservableObject {
             let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
             Task { @MainActor in
                 // Headphones unplugged: stop, don't blast the speaker.
-                if let raw, AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable { self?.pause() }
+                if let raw, AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable { PlaybackLog.shared.add("output device removed: paused"); self?.pause() }
             }
         }
     }

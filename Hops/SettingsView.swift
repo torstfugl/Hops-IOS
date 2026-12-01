@@ -110,6 +110,7 @@ struct SettingsView: View {
                     Toggle("Performance overlay", isOn: $perfOverlay)
                     Text("Frame rate, dropped frames, main-thread stalls and the animated background's cost, in a small box at the top.")
                         .font(.footnote).foregroundColor(.secondary)
+                    NavigationLink("Playback log") { PlaybackLogView() }
                 }
 
                 Section("About") {
