@@ -117,6 +117,8 @@ final class PlayerService: ObservableObject {
             unshuffled = nil
             unshuffle(to: original)
         }
+        // The song playing may now be the last: start autoplay's top-up as start() would.
+        topUpRadioIfNeeded()
     }
 
     /// Put the queue in `order`'s order (the songs as they were before shuffling), the song
