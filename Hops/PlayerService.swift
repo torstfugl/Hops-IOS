@@ -205,8 +205,9 @@ final class PlayerService: ObservableObject {
 
     func resume() {
         resumeAfterInterruption = false
-        if player.currentItem == nil, current != nil {
-            // Still loading: it plays once ready (begin() checks wantsPlayback).
+        if current != nil, player.currentItem == nil || player.currentItem?.status == .failed {
+            // Still loading (or falling back to HLS): it plays once ready (begin() checks
+            // wantsPlayback). A failed item is loaded again instead of "played".
             if isLoading { setWantsPlayback(true); return }
             start(index: index)
             return
@@ -595,7 +596,8 @@ final class PlayerService: ObservableObject {
                 case .ended:
                     // Resume only what the interruption stopped, not a song the user had paused.
                     let shouldResume = opts.map { AVAudioSession.InterruptionOptions(rawValue: $0).contains(.shouldResume) } ?? false
-                    let playAgain = shouldResume && self.resumeAfterInterruption
+                    // Also when the user pressed play during the call: it could not start then.
+                    let playAgain = shouldResume && (self.resumeAfterInterruption || self.wantsPlayback)
                     self.resumeAfterInterruption = false
                     if playAgain { self.resume() }
                 @unknown default:
