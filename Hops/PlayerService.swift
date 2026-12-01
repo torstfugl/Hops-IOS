@@ -222,10 +222,10 @@ final class PlayerService: ObservableObject {
         resumeAfterInterruption = false
         // Still loading (or falling back to HLS): begin() plays it once ready. The item in the
         // player meanwhile may be the old one, which mustn't play.
-        if current != nil, isLoading, itemPending { setWantsPlayback(true); return }
+        if current != nil, itemPending { setWantsPlayback(true); holdBackground(); return }
         if current != nil, player.currentItem == nil || player.currentItem?.status == .failed {
             // Still loading: it plays once ready. A failed item is loaded again instead of "played".
-            if isLoading { setWantsPlayback(true); return }
+            if isLoading { setWantsPlayback(true); holdBackground(); return }
             start(index: index)
             return
         }
@@ -276,6 +276,7 @@ final class PlayerService: ObservableObject {
             }
             return
         }
+        pendingSeek = nil
         let t = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
         player.seek(to: t, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor in
@@ -441,6 +442,11 @@ final class PlayerService: ObservableObject {
         }
         guard !Task.isCancelled else { return }
         itemPending = false
+        // A scrub that came while begin's own seek ran (seek(to:) could only record it).
+        if let late = pendingSeek {
+            pendingSeek = nil
+            seek(to: late)
+        }
         // Paused while it loaded (from the lock screen, say): it stays paused, ready to play.
         guard wantsPlayback else { releaseBackground(); return }
         activateSession()
@@ -511,6 +517,12 @@ final class PlayerService: ObservableObject {
             advance(auto: false)
         } else {
             failuresInARow = 0
+            if player.currentItem?.status != .readyToPlay {
+                // Nothing playable stays in the player: Play loads the song again (resume -> start).
+                loadTask?.cancel()
+                dropItemObservers()
+                player.replaceCurrentItem(with: nil)
+            }
             // A load that failed during a call: the call's end still resumes (trying it again).
             let keep = resumeAfterInterruption
             pause()
@@ -732,7 +744,7 @@ final class PlayerService: ObservableObject {
 
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] time in
             Task { @MainActor in
-                guard let self, time.seconds.isFinite else { return }
+                guard let self, !self.itemPending, time.seconds.isFinite else { return }
                 self.position = time.seconds
                 self.clock.position = time.seconds
             }
