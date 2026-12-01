@@ -272,6 +272,7 @@ final class PlayerService: ObservableObject {
         // Play on a song that already reached its end plays it again (AVPlayer would do nothing).
         if current != nil, let item = player.currentItem, item.status == .readyToPlay, atEnd(item) {
             plog("play at end of song: moving on")
+            sleepAtEnd = false
             setWantsPlayback(true)
             activateSession()
             itemEnded()
@@ -523,7 +524,7 @@ final class PlayerService: ObservableObject {
             seek(to: late)
         }
         // Paused while it loaded (from the lock screen, say): it stays paused, ready to play.
-        guard wantsPlayback else { releaseBackground(); return }
+        guard wantsPlayback else { saveSession(); releaseBackground(); return }
         activateSession()
         player.play()
     }
@@ -732,11 +733,12 @@ final class PlayerService: ObservableObject {
                 }
                 // Paused while waiting (headphones out, Siri): the next song is made ready, not played.
                 if self.queue.indices.contains(self.index + 1) { self.start(index: self.index + 1, play: self.wantsPlayback) }
-                else { self.pause(); self.seek(to: 0) }
+                else { self.pause(); self.seek(to: 0); self.savePosition() }
             }
         } else {
             pause()
             seek(to: 0)
+            savePosition()
         }
     }
 
@@ -1080,9 +1082,15 @@ final class PlayerService: ObservableObject {
         let late = -deadline.timeIntervalSinceNow
         // Nothing playing, or the deadline passed while the app was suspended (so nothing
         // played): nothing to stop. A call's end mustn't start the music again either.
-        guard wantsPlayback, late < 60 else {
-            plog("sleep timer fired (wants \(wantsPlayback), \(Int(late))s late): nothing to pause")
+        guard wantsPlayback else {
+            plog("sleep timer fired (nothing playing): nothing to pause")
             resumeAfterInterruption = false
+            return
+        }
+        // Overdue (the app was suspended): music that started since is stopped without a fade.
+        if late >= 60 {
+            plog("sleep timer fired \(Int(late))s late: pausing")
+            pause()
             return
         }
         plog("sleep timer fired: fading out")
