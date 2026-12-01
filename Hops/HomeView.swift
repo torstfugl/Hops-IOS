@@ -14,35 +14,32 @@ struct HomeView: View {
     @State private var chips: [Chip] = []
     @State private var selected = ""
     @State private var shown: HomePage?
-    @State private var loadingKey: String?
+    /// Chip pages being fetched (a tap, a refresh or the background prefetch).
+    @State private var inFlight: Set<String> = []
     @State private var error: String?
 
-    private var busy: Bool { loadingKey != nil && loadingKey == selected }
+    /// The page for the chosen chip isn't here yet: placeholders stand in for it.
+    private var waiting: Bool { inFlight.contains(selected) && cache[selected] == nil }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 26) {
                     if !chips.isEmpty { chipRow }
-                    if let shown {
-                        Group {
-                            ForEach(shown.shelves) { ShelfView(shelf: $0) }
-                            if shown.continuation != nil {
-                                ProgressView().frame(maxWidth: .infinity).padding()
-                                    .task(id: shown.continuation) { await loadMore() }
-                            }
+                    if waiting || (shown == nil && error == nil) {
+                        SkeletonShelves()
+                    } else if let shown {
+                        ForEach(shown.shelves) { ShelfView(shelf: $0) }
+                        if shown.continuation != nil {
+                            Color.clear.frame(height: 1)
+                                .task(id: shown.continuation) { await loadMore() }
                         }
-                        .opacity(busy ? 0.35 : 1)
                     } else if let error {
                         ErrorView(message: error) { Task { await reload() } }.padding(.top, 80)
-                    } else {
-                        ProgressView().frame(maxWidth: .infinity).padding(.top, 120)
                     }
                 }
                 .padding(.vertical, 8)
-                .animation(.easeOut(duration: 0.15), value: busy)
             }
-            .overlay(alignment: .top) { if busy && shown != nil { ProgressView().padding(.top, 52) } }
             .navigationTitle("Home")
             .refreshable { await fetch(selected, params(for: selected)) }
             .task(id: auth.epoch) { await reload() }
@@ -84,22 +81,38 @@ struct HomeView: View {
         error = nil
         selected = ""
         await fetch("", nil)
+        await prefetchChips()
     }
 
-    /// The chip lights up at once; its page comes from the cache when there is one.
+    /// The chip lights up at once; its page comes from the cache when there is one,
+    /// else placeholders show until it arrives.
     private func tap(_ chip: Chip) {
         let key = selected == chip.title ? "" : chip.title
         selected = key
-        if let c = cache[key], Date().timeIntervalSince(c.at) < 600 {
+        error = nil
+        if let c = cache[key] {
             shown = c.page
+            // Quietly refresh a page that has gone stale.
+            if Date().timeIntervalSince(c.at) > 600 { Task { await fetch(key, params(for: key)) } }
             return
         }
-        Task { await fetch(key, params(for: key)) }
+        if !inFlight.contains(key) { Task { await fetch(key, params(for: key)) } }
+    }
+
+    /// Fetch the other chips' pages in the background so tapping them is instant.
+    private func prefetchChips() async {
+        for chip in chips.prefix(12) {
+            if Task.isCancelled { return }
+            guard cache[chip.title] == nil, !inFlight.contains(chip.title) else { continue }
+            await fetch(chip.title, chip.params)
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
     }
 
     private func fetch(_ key: String, _ params: String?) async {
-        loadingKey = key
-        defer { if loadingKey == key { loadingKey = nil } }
+        guard !inFlight.contains(key) else { return }
+        inFlight.insert(key)
+        defer { inFlight.remove(key) }
         do {
             let page = try await YTMClient.shared.home(params: params)
             cache[key] = Cached(page: page, at: Date())
@@ -125,5 +138,35 @@ struct HomeView: View {
         } catch {
             shown?.continuation = nil
         }
+    }
+}
+
+/// Grey placeholder shelves, pulsing gently, while a page loads.
+struct SkeletonShelves: View {
+    @State private var dim = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 26) {
+            ForEach(0..<3, id: \.self) { _ in
+                VStack(alignment: .leading, spacing: 10) {
+                    RoundedRectangle(cornerRadius: 5).frame(width: 180, height: 22).padding(.horizontal, 16)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(alignment: .top, spacing: 12) {
+                            ForEach(0..<4, id: \.self) { _ in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    RoundedRectangle(cornerRadius: 8).frame(width: 150, height: 150)
+                                    RoundedRectangle(cornerRadius: 4).frame(width: 110, height: 13)
+                                    RoundedRectangle(cornerRadius: 4).frame(width: 70, height: 11)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
+                    .disabled(true)
+                }
+            }
+        }
+        .foregroundStyle(Color.secondary.opacity(dim ? 0.12 : 0.24))
+        .onAppear { withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { dim = true } }
     }
 }
