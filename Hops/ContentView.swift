@@ -304,9 +304,14 @@ struct ShelfView: View {
 struct MiniPlayer: View {
     @EnvironmentObject var player: PlayerService
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// Where the pill has been dragged to (it follows the finger, and slides out on a skip).
-    @State private var offsetX: CGFloat = 0
-    @State private var offsetY: CGFloat = 0
+    /// The finger's live drag. SwiftUI resets it (springing back) when the drag ends or is
+    /// cancelled (a call banner, Control Center), so the pill can't be left pushed aside.
+    @GestureState(resetTransaction: Transaction(animation: .spring(response: 0.35, dampingFraction: 0.8)))
+    private var drag = PillDrag()
+    /// The slide out and back in of a committed skip.
+    @State private var slideX: CGFloat = 0
+    /// A skip's slide is running: new drags are ignored until it is done.
+    @State private var skipping = false
 
     var body: some View {
         if let track = player.current {
@@ -331,14 +336,21 @@ struct MiniPlayer: View {
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(Capsule().stroke(Color.white.opacity(0.1)))
         .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
-        .offset(x: offsetX, y: offsetY)
-        .opacity(dragOpacity)
-        .padding(.horizontal, 12).padding(.bottom, 8)
+        // The shape moves with the offset: only the pill itself (not the margins around it,
+        // nor its old place while it is slid away) takes taps and swipes.
         .contentShape(Capsule())
-        .onTapGesture { open() }
+        .offset(x: shownX, y: drag.y)
+        .opacity(dragOpacity)
+        .onTapGesture { if !skipping { open() } }
+        // A plain `.gesture`, not a simultaneous one (a release over Next would skip twice).
+        // Needs a check on the device: if a drag that starts on play/pause or Next doesn't
+        // move the pill, `.highPriorityGesture` is the fallback (taps on them must still work).
         .gesture(swipe)
         .accessibilityAction(named: "Open Now Playing") { open() }
+        .padding(.horizontal, 12).padding(.bottom, 8)
     }
+
+    private var shownX: CGFloat { drag.x + slideX }
 
     private func cover(_ track: Track) -> some View {
         ZStack {
@@ -389,7 +401,7 @@ struct MiniPlayer: View {
     /// The pill fades a little as it is dragged sideways, and on its way out on a skip.
     private var dragOpacity: Double {
         let width = max(UIScreen.main.bounds.width, 1)
-        return 1 - 0.6 * Double(min(abs(offsetX) / width, 1))
+        return 1 - 0.6 * Double(min(abs(shownX) / width, 1))
     }
 
     private func open() {
@@ -399,77 +411,74 @@ struct MiniPlayer: View {
     // MARK: Swipes
 
     /// Up opens Now Playing; sideways skips. It needs a few points of movement first, so a tap
-    /// on play/pause or next stays a tap, and a drag that starts on them still swipes.
+    /// on play/pause or next stays a tap. The axis is chosen at the first change and kept, so
+    /// a diagonal drag doesn't jitter between the two.
     private var swipe: some Gesture {
         DragGesture(minimumDistance: 14)
-            .onChanged { value in
+            .updating($drag) { value, state, _ in
+                if skipping { return }
                 let dx = value.translation.width, dy = value.translation.height
-                if abs(dx) > abs(dy) {
-                    offsetX = dx
-                    offsetY = 0
+                if state.axis == nil { state.axis = abs(dx) > abs(dy) ? Axis.horizontal : Axis.vertical }
+                if state.axis == Axis.horizontal {
+                    state.x = dx
+                    state.y = 0
                 } else {
-                    offsetX = 0
+                    state.x = 0
                     // Up follows the finger with some resistance; down barely moves.
-                    offsetY = dy < 0 ? dy * 0.35 : dy * 0.1
+                    state.y = dy < 0 ? dy * 0.35 : dy * 0.1
                 }
             }
             .onEnded { value in
+                if skipping { return }
                 let dx = value.translation.width, dy = value.translation.height
                 let px = value.predictedEndTranslation.width, py = value.predictedEndTranslation.height
-                let draggedUp: Bool = dy < -40 && abs(dy) > 1.5 * abs(dx)
-                let flungUpFast: Bool = py < -120 && abs(py) > 1.5 * abs(px)
+                // Both the drag and the release must point the same way: a flick back cancels.
+                let draggedUp: Bool = dy < -40 && abs(dy) > 1.5 * abs(dx) && py < 0
+                let flungUpFast: Bool = py < -120 && abs(py) > 1.5 * abs(px) && dy < 0
                 let flungUp: Bool = draggedUp || flungUpFast
-                let sideways: Bool = abs(dx) > abs(dy) && (abs(dx) > 70 || abs(px) > 160)
+                let sameWay: Bool = (dx < 0) == (px < 0)
+                let farEnough: Bool = abs(dx) > 70 || abs(px) > 160
+                let sideways: Bool = abs(dx) > abs(dy) && sameWay && farEnough
                 if flungUp {
                     Haptics.impact(.light)
-                    settle()
                     open()
                 } else if sideways {
-                    skip(forward: dx < 0)
-                } else {
-                    settle()
+                    skip(forward: px < 0)
                 }
+                // Otherwise the drag springs back by itself (the gesture state's reset).
             }
     }
 
-    private func settle() {
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-            offsetX = 0
-            offsetY = 0
-        }
-    }
-
-    /// Commits a sideways swipe: the pill slides out the way it was thrown, the song changes,
-    /// and the pill comes back in from the other side. Previous restarts the song when it is a
-    /// few seconds in (as the button does): then the pill just springs back.
+    /// Commits a sideways swipe: the song changes at once; the pill slides out the way it was
+    /// thrown and comes back in from the other side. Previous restarts the song when it is a
+    /// few seconds in (as the button does): then the pill just springs back, as it does with
+    /// Reduce Motion.
     private func skip(forward: Bool) {
         Haptics.impact(.medium)
         let restarts = !forward && (player.position > 3 || player.index == 0)
-        if reduceMotion || restarts {
-            if forward { player.next() } else { player.previous() }
-            if reduceMotion {
-                offsetX = 0
-                offsetY = 0
-            } else {
-                settle()
-            }
-            return
-        }
+        if forward { player.next() } else { player.previous() }
+        if reduceMotion || restarts { return }
+        skipping = true
         let width = UIScreen.main.bounds.width
-        withAnimation(.easeIn(duration: 0.15)) {
-            offsetX = forward ? -width : width
-            offsetY = 0
-        }
+        withAnimation(.easeIn(duration: 0.15)) { slideX = forward ? -width : width }
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 150_000_000)
-            if forward { player.next() } else { player.previous() }
-            // Jump to the other side without animating, then (a frame later, so the jump is
-            // drawn first) slide back in.
-            offsetX = forward ? width * 0.5 : -width * 0.5
+            try? await Task.sleep(nanoseconds: 160_000_000)
+            // Jump, unanimated, fully off screen on the other side; a frame later (so the jump
+            // is drawn first) spring back in.
+            slideX = forward ? width : -width
             try? await Task.sleep(nanoseconds: 20_000_000)
-            withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) { offsetX = 0 }
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) { slideX = 0 }
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            skipping = false
         }
     }
+}
+
+/// The mini player's live drag: the axis it was locked to at the first change, and the offset.
+private struct PillDrag: Equatable {
+    var axis: Axis?
+    var x: CGFloat = 0
+    var y: CGFloat = 0
 }
 
 /// How far into the song it is, as a ring in the accent colour.
