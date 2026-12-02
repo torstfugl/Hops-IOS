@@ -108,8 +108,20 @@ actor YTMClient {
 
     // MARK: Session
 
+    /// One bootstrap at a time: a search makes several requests at once, and when the service
+    /// pushes back they would each fetch the page again.
+    private var bootTask: Task<Void, Error>?
+
     private func bootstrap(force: Bool = false) async throws {
         if !force, let t = bootstrappedAt, Date().timeIntervalSince(t) < 1800, !visitor.isEmpty { return }
+        if let running = bootTask { return try await running.value }
+        let task = Task { try await self.doBootstrap() }
+        bootTask = task
+        defer { bootTask = nil }
+        try await task.value
+    }
+
+    private func doBootstrap() async throws {
         var req = URLRequest(url: URL(string: origin)!)
         req.setValue(webUA, forHTTPHeaderField: "User-Agent")
         req.setValue(consent, forHTTPHeaderField: "Cookie")
@@ -315,8 +327,8 @@ actor YTMClient {
             }
         }
 
-        let everyFilterFailed = out.failed.count == 6
-        if everyFilterFailed, out.top == nil, out.songs.rows.isEmpty, let firstError { throw firstError }
+        // Some requests failed and nothing came back: an error with a retry, not "No results".
+        if !out.failed.isEmpty, out.top == nil, out.songs.rows.isEmpty, let firstError { throw firstError }
         return out
     }
 

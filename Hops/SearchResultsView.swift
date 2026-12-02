@@ -31,7 +31,9 @@ struct FilteredSearch {
         var added = 0
         for row in page.rows {
             // Community playlists only, should that answer carry another kind of row too.
-            if filter == .community && row.card == nil { continue }
+            if filter == .community {
+                guard let card = row.card, case .route(.playlist) = card.kind else { continue }
+            }
             if keys.insert(row.key).inserted {
                 rows.append(row)
                 added += 1

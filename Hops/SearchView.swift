@@ -168,7 +168,7 @@ struct SearchView: View {
     /// The filtered results for the chip picked (they may still be the previous query's,
     /// dimmed, while the new answer loads).
     private var shownFiltered: FilteredSearch? {
-        guard let f = filtered, f.filter == filter else { return nil }
+        guard let f = filtered, f.filter == filter, f.query == submitted || loading else { return nil }
         return f
     }
 
@@ -460,6 +460,7 @@ struct SearchView: View {
     /// Asks for the next page of the filter shown, while there is one and none is on its way.
     private func loadMore() {
         guard var f = filtered, f.filter == filter, let token = f.continuation,
+              f.query == submitted, !loading,
               !f.loadingMore, f.moreFailed == nil else { return }
         f.loadingMore = true
         filtered = f
