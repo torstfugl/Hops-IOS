@@ -56,14 +56,22 @@ struct SettingsCard<Content: View>: View {
         RoundedRectangle(cornerRadius: SettingsMetrics.cardRadius, style: .continuous)
     }
 
+    @Environment(\.colorScheme) private var scheme
+
+    /// Frosted in dark mode; in light mode the page behind is almost white, so the card is a
+    /// solid grouped-background fill to stay visible.
+    private var cardFill: AnyShapeStyle {
+        scheme == .light ? AnyShapeStyle(Color(.secondarySystemBackground)) : AnyShapeStyle(.ultraThinMaterial)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             content
         }
         .frame(maxWidth: .infinity)
-        .background(.ultraThinMaterial)
+        .background(cardFill)
         .clipShape(shape)
-        .overlay(shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
+        .overlay(shape.strokeBorder(Color.primary.opacity(scheme == .light ? 0.12 : 0.08), lineWidth: 1))
     }
 }
 
@@ -250,6 +258,7 @@ struct SettingsToggleRow: View {
         Toggle(isOn: $isOn) {
             SettingsRowLabel(icon: icon, tint: tint, title: title, subtitle: subtitle, badge: badge)
         }
+        .toggleStyle(AccentToggleStyle())
         .settingsRowFrame()
         .contentShape(Rectangle())
         // A tap on the switch itself is handled by the switch (AccentToggleStyle): the inner
