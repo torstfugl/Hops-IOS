@@ -93,8 +93,8 @@ final class Theme: ObservableObject {
     }
     /// The dominant colour of the playing song's cover.
     @Published private(set) var art: UIColor?
-    /// The cover shrunk to a few dozen pixels: scaled back up it is the soft blur the
-    /// animated background is made of.
+    /// The cover's middle square shrunk to a few dozen pixels, what the animated background
+    /// is made from (it tints and blurs it further, see BackdropEngine).
     @Published private(set) var artSmall: UIImage?
 
     private var artURL: URL?
@@ -244,12 +244,18 @@ extension UIColor {
 }
 
 extension UIImage {
-    /// A square copy `side` pixels across.
+    /// A square copy `side` pixels across: the middle square, as the cover is shown (a wide
+    /// video thumbnail isn't squeezed).
     func shrunk(to side: CGFloat) -> UIImage {
         let size = CGSize(width: side, height: side)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
-        return UIGraphicsImageRenderer(size: size, format: format).image { _ in draw(in: CGRect(origin: .zero, size: size)) }
+        let w: CGFloat = max(self.size.width, 1)
+        let h: CGFloat = max(self.size.height, 1)
+        let k: CGFloat = side / min(w, h)
+        let drawn = CGSize(width: w * k, height: h * k)
+        let rect = CGRect(x: (side - drawn.width) / 2, y: (side - drawn.height) / 2, width: drawn.width, height: drawn.height)
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in draw(in: rect) }
     }
 }
 
