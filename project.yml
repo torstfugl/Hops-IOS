@@ -20,6 +20,10 @@ targets:
         CFBundleDisplayName: Hops
         UILaunchScreen:
           UIColorName: LaunchBackground
+        # What Xcode's own app template declares: the system launches the app through its scene
+        # (tapping the lock screen / Control Center player brings the app forward).
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
         UIBackgroundModes:
           - audio
         UISupportedInterfaceOrientations:
