@@ -215,7 +215,7 @@ extension YTMClient {
             switch route {
             case .artist: round = true; fallback = "Artist"
             case .album: fallback = "Album"
-            case .playlist, .library: break
+            case .playlist, .library, .downloads: break
             }
             let subtitle = parts.isEmpty ? fallback : parts.joined(separator: " • ")
             let thumb = thumbnail(r["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"])

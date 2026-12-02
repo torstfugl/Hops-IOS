@@ -126,6 +126,8 @@ enum Route: Hashable, Codable {
     case playlist(String)
     case artist(String)
     case library(LibraryKind)
+    /// The downloaded songs (a page of the app itself, no link to share).
+    case downloads
 }
 
 /// The lists under Library once signed in.

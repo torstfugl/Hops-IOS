@@ -405,9 +405,7 @@ struct OfflineDownloadsLink: View {
 
     var body: some View {
         if enabled && !store.items.isEmpty {
-            NavigationLink {
-                DownloadsView()
-            } label: {
+            NavigationLink(value: Route.downloads) {
                 Label("Play your downloads", systemImage: "arrow.down.circle")
             }
             .buttonStyle(.bordered)

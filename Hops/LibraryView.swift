@@ -40,7 +40,7 @@ struct LibraryView: View {
 
                 if downloadsEnabled {
                     Section("On this iPhone") {
-                        NavigationLink { DownloadsView() } label: { DownloadsLinkLabel() }
+                        NavigationLink(value: Route.downloads) { DownloadsLinkLabel() }
                     }
                 }
 

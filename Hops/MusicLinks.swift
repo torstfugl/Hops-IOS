@@ -48,7 +48,7 @@ enum MusicLinks {
         case .album(let id): return album(id)
         case .playlist(let id): return playlist(id)
         case .artist(let id): return artist(id)
-        case .library: return nil
+        case .library, .downloads: return nil
         }
     }
 

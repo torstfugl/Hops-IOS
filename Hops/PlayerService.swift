@@ -482,7 +482,7 @@ final class PlayerService: ObservableObject {
         // headers. A downloaded file needs none.
         let asset: AVURLAsset
         if url.isFileURL {
-            asset = AVURLAsset(url: url)
+            asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         } else {
             asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": ["User-Agent": ua]])
         }
@@ -620,11 +620,20 @@ final class PlayerService: ObservableObject {
     /// the song loaded from the network instead, once (`skipLocal`), from where it was.
     private func localFileFailed(_ error: Error?) {
         guard let track = current else { return }
-        plog("download of \(track.title) failed to play (\(error?.localizedDescription ?? "no error")): removed, loading it from the network")
+        // Only a file that never became ready is damaged: a failure later on (a stall, a
+        // fake end) says nothing about the file, so it stays.
+        let neverReady: Bool = isLoading || player.currentItem?.status != .readyToPlay
+        let t = player.currentTime().seconds
+        let at: Double = pendingSeek ?? (t.isFinite ? max(position, t) : position)
+        if !neverReady, duration > 10, at >= duration - 3 {
+            plog("downloaded \(track.title) failed at its end: moving on")
+            itemEnded()
+            return
+        }
+        plog("download of \(track.title) failed (\(error?.localizedDescription ?? "no error"))\(neverReady ? ": removed" : ""), loading it from the network")
         playingLocal = false
         skipLocal = track.id
-        DownloadStore.shared.remove(track.id)
-        let at: Double = pendingSeek ?? position
+        if neverReady { DownloadStore.shared.remove(track.id) }
         start(index: index, play: wantsPlayback, from: at.isFinite && at > 0 ? at : 0)
     }
 
@@ -649,9 +658,12 @@ final class PlayerService: ObservableObject {
     /// runs out, and no end notification ever comes. YouTube's own length is trusted for where
     /// the song ends, so move on as it reaches it while the item claims to have much more.
     private func endIfStreamEnded(at t: Double) {
-        guard wantsPlayback, !itemPending, !isLoading, usingProgressive,
+        // Where the audio really ends: YouTube's length for a stream, the list's (or the
+        // download's) for a downloaded file, which has the same too-long header.
+        let known: Double? = usingProgressive ? currentStream?.duration : (playingLocal ? listDuration(current) : nil)
+        guard wantsPlayback, !itemPending, !isLoading,
               let item = player.currentItem, item.status == .readyToPlay, endedItem !== item,
-              let end = currentStream?.duration, end > 10,
+              let end = known, end > 10,
               item.duration.seconds.isFinite, item.duration.seconds > end + 3,
               t >= end - 0.2 else { return }
         plog("stream ended at \(Int(t))s but the player says \(Int(item.duration.seconds))s: moving on")
@@ -952,12 +964,13 @@ final class PlayerService: ObservableObject {
         let remaining = max(0, duration - position)
         guard remaining + 60 < Self.streamTTL else { return }
         guard cachedStream(next.id, ahead: remaining + 30) == nil else { return }
-        // Downloaded: it plays from its file, nothing to fetch.
-        guard DownloadStore.shared.state(next.id) != .done else { return }
         if let running = prefetch {
             if running.id == next.id { return }
             running.task.cancel()
         }
+        // Downloaded: it plays from its file, nothing to fetch. (Checked after the early
+        // return above, so the disk is not touched on every tick.)
+        guard DownloadStore.shared.localURL(for: next.id) == nil else { return }
         let id = next.id
         let task = Task { [weak self] in
             guard let stream = try? await YTMClient.shared.resolve(id) else { return }

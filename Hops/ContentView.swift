@@ -197,6 +197,7 @@ struct RouteView: View {
         case .playlist(let id): CollectionView(id: id, isAlbum: false)
         case .artist(let id): ArtistView(id: id)
         case .library(let kind): LibraryListView(kind: kind)
+        case .downloads: DownloadsView()
         }
     }
 }
