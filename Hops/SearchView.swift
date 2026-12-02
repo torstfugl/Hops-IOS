@@ -1,45 +1,59 @@
 import SwiftUI
 
+/// Search, as the desktop app does it: an unfiltered search asks YouTube Music for each kind
+/// of result on its own (songs, videos, albums, artists, playlists), so every section holds a
+/// full page, and each section's See all (or a filter chip) lists that kind in full, a page
+/// at a time. Suggestions show while typing; past searches while the field is empty.
 struct SearchView: View {
     @EnvironmentObject var player: PlayerService
     @EnvironmentObject var ui: UIState
     @EnvironmentObject var theme: Theme
     @Environment(\.toasts) private var toasts
-    /// Bumped by a tap on Search in the tab bar while this page is in front: results to the top.
-    @Environment(\.scrollToTopTick) private var scrollToTopTick
     @State private var text = ""
     @State private var submitted = ""
     @State private var filter: SearchFilter = .all
-    @State private var rows: [SearchRow] = []
-    @State private var suggestions: [String] = []
+    /// The last unfiltered search's results (kept while a filter is shown, so All is instant).
+    @State private var overview: SearchResults?
+    /// The last filtered search's results.
+    @State private var filtered: FilteredSearch?
+    @State private var suggestions = SearchSuggestions()
     @State private var recents: [String] = SearchView.loadRecents()
     @State private var loading = false
     @State private var error: String?
+    /// A pull to refresh that failed: said in a banner, the results already shown stay.
+    @State private var banner: String?
     /// Bumped by every search, so that only the latest one's answer is shown.
     @State private var searchRun = 0
-    /// Bumped when a search's answer lands (not while it loads), so the results list starts
-    /// afresh: back at the top, with no row keeping the cover of the result it showed before.
+    /// Bumped when a search's answer lands (not while it loads, nor when a page is added), so
+    /// the results list starts afresh: back at the top, with no row keeping the cover of the
+    /// result it showed before.
     @State private var resultsVersion = 0
+    @State private var searchTask: Task<Void, Never>?
     @FocusState private var focused: Bool
 
     var body: some View {
         ZStack {
-            VStack(spacing: 0) {
-                field
-                if !submitted.isEmpty && !focused { filterChips }
-                content
-            }
-            .bottomBarInset()
-            .background(AmbientTint(tab: .search))
-            .navigationTitle("Search")
-            .task(id: text) { await loadSuggestions() }
-            .onChange(of: focused) { isFocused in
-                ui.searching = isFocused
-                // Settings can clear the history while this tab keeps its old copy.
-                if isFocused { recents = Self.loadRecents(); Task { await loadSuggestions() } }
-            }
-            .onDisappear { ui.searching = false }
+            page
+                .inlineBanner($banner)
+                .task(id: suggestionKey) { await loadSuggestions() }
+                .onChange(of: focused) { isFocused in
+                    ui.searching = isFocused
+                    // Settings can clear the history while this tab keeps its old copy.
+                    if isFocused { recents = Self.loadRecents() }
+                }
+                .onDisappear { ui.searching = false }
         }
+    }
+
+    private var page: some View {
+        VStack(spacing: 0) {
+            field
+            if !submitted.isEmpty && !focused { filterChips }
+            content
+        }
+        .bottomBarInset()
+        .background(AmbientTint(tab: .search))
+        .navigationTitle("Search")
     }
 
     // MARK: Pieces
@@ -67,50 +81,101 @@ struct SearchView: View {
     }
 
     private var filterChips: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(SearchFilter.allCases, id: \.self) { f in
-                    Button {
-                        filter = f
-                        Task { await runSearch() }
-                    } label: {
-                        Text(f.title)
-                            .font(.subheadline)
-                            .padding(.horizontal, 14).padding(.vertical, 7)
-                            .background(filter == f ? Color.accentColor : Color.secondary.opacity(0.18), in: Capsule())
-                            .foregroundStyle(filter == f ? theme.onAccent : Color.primary)
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(SearchFilter.allCases, id: \.self) { f in
+                        chip(f).id(f)
                     }
-                    .buttonStyle(PressableStyle(scale: 0.94))
-                    .accessibilityAddTraits(filterTraits(f))
                 }
+                .padding(.horizontal, 16).padding(.bottom, 8)
             }
-            .padding(.horizontal, 16).padding(.bottom, 8)
+            .onChange(of: filter) { f in
+                // A See all can pick a chip that is out of sight.
+                withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(f, anchor: .center) }
+            }
         }
+    }
+
+    private func chip(_ f: SearchFilter) -> some View {
+        let on: Bool = filter == f
+        return Button { pick(f) } label: {
+            Text(f.title)
+                .font(.subheadline)
+                .padding(.horizontal, 14).padding(.vertical, 7)
+                .background(on ? Color.accentColor : Color.secondary.opacity(0.18), in: Capsule())
+                .foregroundStyle(on ? theme.onAccent : Color.primary)
+        }
+        .buttonStyle(PressableStyle(scale: 0.94))
+        .accessibilityAddTraits(filterTraits(f))
     }
 
     @ViewBuilder private var content: some View {
         if focused || submitted.isEmpty {
             suggestionList
-        } else if loading && rows.isEmpty {
-            ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
-            Spacer()
         } else if let error {
-            ErrorView(message: error) { Task { await runSearch() } }.padding(.top, 40)
+            ErrorView(message: error) { startSearch(force: true) }.padding(.top, 40)
             Spacer()
-        } else if rows.isEmpty {
-            EmptyStateView(icon: "magnifyingglass", title: "No results for “\(submitted)”", message: noResultsHint)
-                .padding(.top, 20)
-            Spacer()
+        } else if filter == .all {
+            overviewContent
         } else {
-            // One results view whether or not a search is running, so a filter change doesn't
-            // rebuild the list: while the next answer loads the old results stay, dimmed and
-            // out of reach, under a small spinner, instead of the page blanking.
-            results
-                .id(resultsVersion)
-                .opacity(resultsOpacity)
-                .allowsHitTesting(!loading)
-                .overlay(alignment: .top) { resultsSpinner }
+            filteredContent
         }
+    }
+
+    @ViewBuilder private var overviewContent: some View {
+        if let results = overview, !(results.isEmpty && loading) {
+            if results.isEmpty {
+                noResults
+            } else {
+                // One results view whether or not a search is running, so a new search doesn't
+                // blank the page: while its answer loads the old results stay, dimmed and out
+                // of reach, under a small spinner.
+                SearchOverviewList(results: results,
+                                   onSeeAll: { seeAll($0) },
+                                   onSearch: { searchFor($0) },
+                                   onRefresh: { await refresh() })
+                    .id(resultsVersion)
+                    .opacity(resultsOpacity)
+                    .allowsHitTesting(!loading)
+                    .overlay(alignment: .top) { resultsSpinner }
+            }
+        } else {
+            ListSkeleton()
+        }
+    }
+
+    @ViewBuilder private var filteredContent: some View {
+        if let shown = shownFiltered, !(shown.rows.isEmpty && loading) {
+            if shown.rows.isEmpty && shown.continuation == nil {
+                noResults
+            } else {
+                SearchFilteredList(search: shown,
+                                   onLoadMore: { loadMore() },
+                                   onRetryMore: { retryMore() },
+                                   onSearch: { searchFor($0) },
+                                   onRefresh: { await refresh() })
+                    .id(resultsVersion)
+                    .opacity(resultsOpacity)
+                    .allowsHitTesting(!loading)
+                    .overlay(alignment: .top) { resultsSpinner }
+            }
+        } else {
+            ListSkeleton(round: filter == .artists)
+        }
+    }
+
+    /// The filtered results for the chip picked (they may still be the previous query's,
+    /// dimmed, while the new answer loads).
+    private var shownFiltered: FilteredSearch? {
+        guard let f = filtered, f.filter == filter else { return nil }
+        return f
+    }
+
+    @ViewBuilder private var noResults: some View {
+        EmptyStateView(icon: "magnifyingglass", title: "No results for “\(submitted)”", message: noResultsHint)
+            .padding(.top, 20)
+        Spacer()
     }
 
     private var resultsOpacity: Double { loading ? 0.45 : 1 }
@@ -127,99 +192,157 @@ struct SearchView: View {
         filter == .all ? "Check the spelling, or try other words." : "Try another filter, or check the spelling."
     }
 
+    // MARK: Suggestions and history
+
+    private var trimmedText: String { text.trimmingCharacters(in: .whitespaces) }
+
+    /// Suggestions follow what is typed while the field is in use.
+    private var suggestionKey: String { focused ? "typing:" + text : "idle" }
+
     private var suggestionList: some View {
         List {
-            if text.trimmingCharacters(in: .whitespaces).isEmpty {
-                if recents.isEmpty {
-                    EmptyStateView(icon: "magnifyingglass", title: "Search YouTube Music",
-                                   message: "Songs, albums, artists and playlists. Your recent searches show up here.")
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                } else {
-                    Section {
-                        ForEach(recents, id: \.self) { r in
-                            Button { text = r; submit(r) } label: {
-                                Label(r, systemImage: "clock.arrow.circlepath").foregroundStyle(.primary)
-                            }
-                        }
-                    } header: {
-                        HStack {
-                            Text("Recent")
-                            Spacer()
-                            Button("Clear") {
-                                recents = []
-                                Self.saveRecents([])
-                                toasts?.show("Search history cleared", icon: "trash")
-                            }
-                            .font(.caption)
-                        }
-                    }
-                }
+            if trimmedText.isEmpty {
+                recentsContent
             } else {
-                ForEach(suggestions, id: \.self) { s in suggestionRow(s) }
+                suggestionsContent
             }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .scrollDismissesKeyboard(.immediately)
+    }
+
+    @ViewBuilder private var recentsContent: some View {
+        if recents.isEmpty {
+            EmptyStateView(icon: "magnifyingglass", title: "Search YouTube Music",
+                           message: "Songs, albums, artists and playlists. Your recent searches show up here.")
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+        } else {
+            Section {
+                ForEach(recents, id: \.self) { r in recentRow(r) }
+            } header: {
+                recentsHeader
+            }
+        }
+    }
+
+    private var recentsHeader: some View {
+        HStack {
+            Text("Recent")
+            Spacer()
+            Button("Clear") {
+                recents = []
+                Self.saveRecents([])
+                toasts?.show("Search history cleared", icon: "trash")
+            }
+            .font(.caption)
+        }
+    }
+
+    private func recentRow(_ r: String) -> some View {
+        Button { text = r; submit(r) } label: {
+            Label(r, systemImage: "clock.arrow.circlepath").foregroundStyle(.primary)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button(role: .destructive) { forget(r) } label: { Label("Remove", systemImage: "trash") }
+        }
+    }
+
+    @ViewBuilder private var suggestionsContent: some View {
+        // What is typed, searched as it is: there even before the suggestions arrive.
+        suggestionRow(SearchTerm(text: trimmedText, fromHistory: false), typed: true)
+        ForEach(shownTerms, id: \.self) { term in
+            suggestionRow(term, typed: false)
+        }
+        if !suggestions.hits.isEmpty {
+            Section {
+                ForEach(suggestions.hits, id: \.key) { hit in hitRow(hit) }
+            } header: {
+                Text("Top matches")
+            }
+        }
+    }
+
+    /// The suggested terms, without the one already typed.
+    private var shownTerms: [SearchTerm] {
+        let typed: String = trimmedText.lowercased()
+        return Array(suggestions.terms.filter { $0.text.lowercased() != typed }.prefix(8))
     }
 
     /// A suggestion searches when tapped; its arrow puts it in the field to keep typing.
     /// Both buttons are borderless: in a List row a plain button takes the tap for the whole
     /// row, so a tap on the arrow would fire both.
-    private func suggestionRow(_ s: String) -> some View {
-        HStack(spacing: 8) {
+    private func suggestionRow(_ term: SearchTerm, typed: Bool) -> some View {
+        let s: String = term.text
+        let icon: String = term.fromHistory ? "clock.arrow.circlepath" : "magnifyingglass"
+        return HStack(spacing: 8) {
             Button { text = s; submit(s) } label: {
-                Label(s, systemImage: "magnifyingglass")
+                Label(s, systemImage: icon)
                     .foregroundStyle(.primary)
+                    .fontWeight(typed ? Font.Weight.semibold : Font.Weight.regular)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
-            Button { text = s + " "; focused = true } label: {
-                Image(systemName: "arrow.up.left")
-                    .foregroundStyle(.secondary)
-                    .frame(width: 32, height: 32)
-                    .contentShape(Rectangle())
+            if !typed {
+                Button { text = s + " "; focused = true } label: {
+                    Image(systemName: "arrow.up.left")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Edit “\(s)”")
+                .accessibilityHint("Puts the suggestion in the search field")
             }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("Edit “\(s)”")
-            .accessibilityHint("Puts the suggestion in the search field")
         }
         .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 8))
     }
 
-    private var results: some View {
-        let songs: [Track] = rows.compactMap { if case .track(let t) = $0 { return t } else { return nil } }
-        return ScrollViewReader { proxy in
-            List {
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                    switch row {
-                    case .track(let t):
-                        songRow(t, in: songs)
-                    case .card(let c):
-                        if case .route(let r) = c.kind {
-                            NavigationLink(value: r) { CardRow(card: c) }
-                        }
-                    }
+    /// A song the words likely mean plays at once (autoplay carries on from it, as the
+    /// desktop starts its radio); an artist or album opens its page.
+    @ViewBuilder private func hitRow(_ hit: SearchRow) -> some View {
+        if let t = hit.track {
+            HStack(spacing: 4) {
+                Button { playHit(t) } label: {
+                    TrackRow(track: t, highlighted: player.current?.id == t.id).foregroundStyle(.primary)
                 }
+                .buttonStyle(.borderless)
+                SongMoreButton(track: t)
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .onChange(of: scrollToTopTick) { _ in
-                withAnimation(.easeInOut(duration: 0.35)) { proxy.scrollTo(0, anchor: .top) }
-            }
+            .songRowActions(t)
+        } else if let c = hit.card, case .route(let r) = c.kind {
+            NavigationLink(value: r) { CardRow(card: c) }
         }
     }
 
-    /// A song plays when tapped; its "⋯" (a button of its own: both are borderless, so a
-    /// List row doesn't hand one's tap to the other) opens the song menu.
-    private func songRow(_ t: Track, in songs: [Track]) -> some View {
-        HStack(spacing: 4) {
-            Button { player.play(t, in: songs) } label: { TrackRow(track: t, highlighted: player.current?.id == t.id).foregroundStyle(.primary) }
-                .buttonStyle(.borderless)
-            SongMoreButton(track: t)
+    private func playHit(_ t: Track) {
+        player.play(t, in: [t])
+        Haptics.impact()
+    }
+
+    private func loadSuggestions() async {
+        let q: String = trimmedText
+        guard focused, !q.isEmpty else {
+            suggestions = SearchSuggestions()
+            return
         }
-        .songRowActions(t)
+        // Typing on: wait for a pause before asking (a new letter cancels this task).
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        guard !Task.isCancelled else { return }
+        do {
+            let found = try await YTMClient.shared.searchSuggestions(q)
+            guard !Task.isCancelled, q == trimmedText else { return }
+            suggestions = found
+        } catch {
+            // Suggestions are a help, not the search: the old ones stay.
+        }
+    }
+
+    private func forget(_ r: String) {
+        recents.removeAll { $0 == r }
+        Self.saveRecents(recents)
     }
 
     // MARK: Actions
@@ -234,36 +357,152 @@ struct SearchView: View {
         recents.insert(q, at: 0)
         if recents.count > 12 { recents.removeLast() }
         Self.saveRecents(recents)
-        Task { await runSearch() }
+        startSearch(force: true)
     }
 
-    private func runSearch() async {
-        let query = submitted, chosen = filter
-        guard !query.isEmpty else { return }
+    /// "Did you mean …" tapped.
+    private func searchFor(_ q: String) {
+        submit(q)
+    }
+
+    private func pick(_ f: SearchFilter) {
+        guard f != filter else { return }
+        Haptics.selection()
+        filter = f
+        startSearch(force: false)
+    }
+
+    /// A section's See all: its filter, listed in full.
+    private func seeAll(_ f: SearchFilter) {
+        Haptics.selection()
+        filter = f
+        startSearch(force: false)
+    }
+
+    /// Shows the results for the query and filter now picked: those already here at once
+    /// (unless `force`), else a new search. A search still running for an earlier pick stops.
+    private func startSearch(force: Bool) {
+        searchTask?.cancel()
         searchRun += 1
-        let run = searchRun
-        loading = true
+        let run: Int = searchRun
+        searchTask = Task { await performSearch(run: run, force: force, refreshing: false) }
+    }
+
+    /// Pull to refresh, in its own task so a redraw of the page can't cancel it halfway.
+    private func refresh() async {
+        searchTask?.cancel()
+        searchRun += 1
+        let run: Int = searchRun
+        await Task { await performSearch(run: run, force: true, refreshing: true) }.value
+    }
+
+    private func performSearch(run: Int, force: Bool, refreshing: Bool) async {
+        let query: String = submitted
+        let chosen: SearchFilter = filter
+        guard !query.isEmpty, run == searchRun else { return }
         error = nil
+        if !force && showKept(query: query, filter: chosen) {
+            loading = false
+            return
+        }
+        if !refreshing { loading = true }
         do {
-            let found = try await YTMClient.shared.search(query, filter: chosen)
-            // A newer search (a retry, another filter or query) has started: its answer wins.
-            guard run == searchRun else { return }
-            rows = found
-            resultsVersion += 1
+            if chosen == .all {
+                let found = try await YTMClient.shared.searchAll(query)
+                // A newer search (a retry, another filter or query) has started: its answer wins.
+                guard run == searchRun else { return }
+                overview = found
+            } else {
+                let page = try await YTMClient.shared.searchPage(query, filter: chosen)
+                guard run == searchRun else { return }
+                filtered = FilteredSearch(query: query, filter: chosen, page: page)
+            }
+            // A pull to refresh keeps the list where it is; a new search starts it afresh.
+            if !refreshing { resultsVersion += 1 }
         } catch {
             guard run == searchRun else { return }
-            rows = []
-            if !isCancellation(error) { self.error = friendlyMessage(error) }
+            if !isCancellation(error) {
+                let message: String = friendlyMessage(error)
+                if refreshing && hasResults(query: query, filter: chosen) {
+                    banner = "Couldn't refresh. " + message
+                    Haptics.failure()
+                } else {
+                    self.error = message
+                }
+            }
         }
         loading = false
     }
 
-    private func loadSuggestions() async {
-        let q = text.trimmingCharacters(in: .whitespaces)
-        guard focused, !q.isEmpty else { suggestions = []; return }
-        try? await Task.sleep(nanoseconds: 250_000_000)
-        guard !Task.isCancelled else { return }
-        if let s = try? await YTMClient.shared.suggestions(q) { suggestions = s }
+    /// Shows results already here for this query and filter: the filter's own list, else
+    /// the first page the unfiltered search got for it. False when there are none.
+    private func showKept(query: String, filter chosen: SearchFilter) -> Bool {
+        if chosen == .all {
+            return overview?.query == query
+        }
+        if let f = filtered, f.query == query, f.filter == chosen { return true }
+        if let o = overview, o.query == query, let first = o.page(for: chosen) {
+            filtered = FilteredSearch(query: query, filter: chosen, page: first)
+            resultsVersion += 1
+            return true
+        }
+        return false
+    }
+
+    private func hasResults(query: String, filter chosen: SearchFilter) -> Bool {
+        if chosen == .all { return overview?.query == query }
+        guard let f = filtered else { return false }
+        return f.query == query && f.filter == chosen
+    }
+
+    // MARK: More results
+
+    /// Asks for the next page of the filter shown, while there is one and none is on its way.
+    private func loadMore() {
+        guard var f = filtered, f.filter == filter, let token = f.continuation,
+              !f.loadingMore, f.moreFailed == nil else { return }
+        f.loadingMore = true
+        filtered = f
+        let query: String = f.query
+        let chosen: SearchFilter = f.filter
+        Task { await fetchMore(query: query, filter: chosen, token: token) }
+    }
+
+    private func retryMore() {
+        guard var f = filtered else { return }
+        f.moreFailed = nil
+        filtered = f
+        loadMore()
+    }
+
+    /// Adds the page after `token` to the list, if the list is still the one it was asked
+    /// for. A page that brings nothing new is skipped, a few at most.
+    private func fetchMore(query: String, filter chosen: SearchFilter, token: String) async {
+        var current: String = token
+        var asked = 0
+        while true {
+            asked += 1
+            do {
+                let page = try await YTMClient.shared.searchMore(current)
+                guard var f = filtered, f.query == query, f.filter == chosen, f.continuation == current else { return }
+                let added: Int = f.append(page)
+                if added == 0, let next = f.continuation, asked < 3 {
+                    filtered = f
+                    current = next
+                    continue
+                }
+                if added == 0 { f.continuation = nil }
+                f.loadingMore = false
+                filtered = f
+                return
+            } catch {
+                guard var f = filtered, f.query == query, f.filter == chosen, f.continuation == current else { return }
+                f.loadingMore = false
+                if !isCancellation(error) { f.moreFailed = "Couldn't load more. " + friendlyMessage(error) }
+                filtered = f
+                return
+            }
+        }
     }
 
     private static let recentsKey = "recentSearches"

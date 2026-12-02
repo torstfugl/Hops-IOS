@@ -82,35 +82,10 @@ extension YTMClient {
         return page
     }
 
-    func search(_ query: String, filter: SearchFilter) async throws -> [SearchRow] {
-        var body: [String: Any] = ["query": query]
-        if let p = filter.params { body["params"] = p }
-        let v = try await webCall("search", body)
-        var rows = [SearchRow]()
-        let sections = v["contents"]["tabbedSearchResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"].array
-        for s in sections {
-            let top = s["musicCardShelfRenderer"]
-            if top.exists {
-                if let row = Self.topResult(top) { rows.append(row) }
-                for item in top["contents"].array {
-                    if let row = Self.searchRow(item["musicResponsiveListItemRenderer"]) { rows.append(row) }
-                }
-            }
-            for item in s["musicShelfRenderer"]["contents"].array {
-                if let row = Self.searchRow(item["musicResponsiveListItemRenderer"]) { rows.append(row) }
-            }
-        }
-        return rows
-    }
-
+    /// Search terms and likely matches for what is typed so far (signed in, the account's own
+    /// matching past searches come first).
     func suggestions(_ input: String) async throws -> [String] {
-        let v = try await webCall("music/get_search_suggestions", ["input": input])
-        return v["contents"][0]["searchSuggestionsSectionRenderer"]["contents"].array.compactMap { item in
-            let past = item["historySuggestionRenderer"]
-            let r = past.exists ? past : item["searchSuggestionRenderer"]
-            let t = r["suggestion"].text
-            return t.isEmpty ? nil : t
-        }
+        try await searchSuggestions(input).terms.map { $0.text }
     }
 
     // MARK: Parsing
@@ -229,13 +204,17 @@ extension YTMClient {
     static func topResult(_ c: JSON) -> SearchRow? {
         let title = c["title"].text
         guard !title.isEmpty else { return nil }
-        let nav = c["title"]["runs"][0]["navigationEndpoint"]
+        var nav = c["title"]["runs"][0]["navigationEndpoint"]
+        // Some cards link the whole card rather than its title.
+        if !nav.exists { nav = c["onTap"] }
         let thumb = thumbnail(c["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"])
         var parts = splitOnBullet(c["subtitle"].runs)
         if !parts.isEmpty { parts.removeFirst() }
         if let vid = nav["watchEndpoint"]["videoId"].string {
             var duration: Double?
             if let last = parts.last, looksLikeDuration(last) { duration = parseDuration(last); parts.removeLast() }
+            // A count ("1.2B plays", "800M views") where an album would be is no album.
+            if parts.count > 1, isCount(parts[parts.count - 1]) { parts.removeLast() }
             let subtitleRuns = c["subtitle"]["runs"].array
             let track = Track(
                 id: vid, title: title, artist: parts.first ?? "", album: parts.count > 1 ? parts[1] : nil,
@@ -248,6 +227,122 @@ extension YTMClient {
         var round = false
         if case .artist = route { round = true }
         return .card(Card(title: title, subtitle: parts.joined(separator: " • "), thumbnail: thumb, kind: .route(route), round: round))
+    }
+
+    // MARK: Search
+
+    /// One answer of a search, or the next page of one: the rows of its shelves (each found
+    /// once) and the token for the page after it. As the desktop's `search_page_rows`: a
+    /// first page puts its rows in a `musicShelfRenderer` (a filtered search in just one),
+    /// with the next token on the shelf or on a trailing "load more" item; a next page comes
+    /// back as that shelf continued, or as items to append with the token on the last one.
+    static func parseSearchPage(_ v: JSON) -> SearchPage {
+        var items = [JSON]()
+        var token: String?
+        var correction: SearchCorrection?
+        let sections = v["contents"]["tabbedSearchResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"].array
+        if !sections.isEmpty {
+            for s in sections {
+                if correction == nil { correction = searchCorrection(s) }
+                let shelf = s["musicShelfRenderer"]
+                guard shelf.exists else { continue }
+                let rows = shelf["contents"].array
+                items.append(contentsOf: rows)
+                if token == nil { token = continuation(shelf) ?? itemToken(rows) }
+            }
+        } else {
+            let appended = v["onResponseReceivedActions"][0]["appendContinuationItemsAction"]["continuationItems"].array
+            let shelf = v["continuationContents"]["musicShelfContinuation"]
+            if !appended.isEmpty {
+                items = appended
+                token = itemToken(appended)
+            } else if shelf.exists {
+                items = shelf["contents"].array
+                token = continuation(shelf) ?? itemToken(items)
+            } else {
+                // A continuation of a whole section list.
+                let sec = v["continuationContents"]["sectionListContinuation"]
+                for s in sec["contents"].array {
+                    let inner = s["musicShelfRenderer"]
+                    let rows = inner["contents"].array
+                    items.append(contentsOf: rows)
+                    if token == nil { token = continuation(inner) ?? itemToken(rows) }
+                }
+                if token == nil { token = continuation(sec) }
+            }
+        }
+        var rows = [SearchRow]()
+        var seen = Set<String>()
+        for item in items {
+            guard let row = searchRow(item["musicResponsiveListItemRenderer"]) else { continue }
+            if seen.insert(row.key).inserted { rows.append(row) }
+        }
+        return SearchPage(rows: rows, continuation: token, correction: correction)
+    }
+
+    /// The top result of an unfiltered search (its `musicCardShelfRenderer`), with the rows
+    /// its card lists under it, and every other row of the answer.
+    static func parseSearchTop(_ v: JSON) -> SearchTopResult {
+        var out = SearchTopResult()
+        let page = parseSearchPage(v)
+        out.rows = page.rows
+        out.correction = page.correction
+        let sections = v["contents"]["tabbedSearchResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"].array
+        for s in sections {
+            let card = s["musicCardShelfRenderer"]
+            guard card.exists else { continue }
+            out.top = topResult(card)
+            var seen = Set<String>()
+            if let top = out.top { seen.insert(top.key) }
+            for item in card["contents"].array {
+                guard let row = searchRow(item["musicResponsiveListItemRenderer"]) else { continue }
+                if seen.insert(row.key).inserted { out.related.append(row) }
+            }
+            break
+        }
+        return out
+    }
+
+    /// "Showing results for …" or "Did you mean …" at the top of a search's answer.
+    static func searchCorrection(_ section: JSON) -> SearchCorrection? {
+        for item in section["itemSectionRenderer"]["contents"].array {
+            let showing = item["showingResultsForRenderer"]
+            if showing.exists {
+                let q = showing["correctedQueryEndpoint"]["searchEndpoint"]["query"].string ?? showing["correctedQuery"].text
+                if !q.isEmpty { return SearchCorrection(query: q, applied: true) }
+            }
+            let mean = item["didYouMeanRenderer"]
+            if mean.exists {
+                let q = mean["correctedQueryEndpoint"]["searchEndpoint"]["query"].string ?? mean["correctedQuery"].text
+                if !q.isEmpty { return SearchCorrection(query: q, applied: false) }
+            }
+        }
+        return nil
+    }
+
+    /// The answer of `music/get_search_suggestions`: search terms (past searches of the
+    /// account first, signed in), and rows for the songs, artists and albums they likely mean.
+    static func parseSuggestions(_ v: JSON) -> SearchSuggestions {
+        var out = SearchSuggestions()
+        var seenTerms = Set<String>()
+        var seenHits = Set<String>()
+        for section in v["contents"].array {
+            for item in section["searchSuggestionsSectionRenderer"]["contents"].array {
+                let past = item["historySuggestionRenderer"]
+                let term = past.exists ? past : item["searchSuggestionRenderer"]
+                if term.exists {
+                    let t = term["suggestion"].text
+                    if !t.isEmpty, seenTerms.insert(t.lowercased()).inserted {
+                        out.terms.append(SearchTerm(text: t, fromHistory: past.exists))
+                    }
+                    continue
+                }
+                if let row = searchRow(item["musicResponsiveListItemRenderer"]), seenHits.insert(row.key).inserted {
+                    out.hits.append(row)
+                }
+            }
+        }
+        return out
     }
 
     /// An album's or playlist's header and first page of songs, and the next page's token.
