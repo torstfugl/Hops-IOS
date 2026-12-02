@@ -1331,10 +1331,12 @@ final class PlayerService: ObservableObject {
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
         ]
         if let a = t.album { info[MPMediaItemPropertyAlbumTitle] = a }
         if let art = artwork, art.id == t.id { info[MPMediaItemPropertyArtwork] = art.art }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
 
         if artwork?.id != t.id, let url = t.thumbnail {
             let id = t.id
