@@ -13,8 +13,6 @@ actor YTMClient {
     private let consent = "SOCS=CAISAiAD"
     private let webUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
     private let playerUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
-    /// "Songs" filter of music.youtube.com's search.
-    private let songsFilter = "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D"
 
     private var version = "1.20261006.10.00"
     private var visitor = ""
@@ -110,8 +108,20 @@ actor YTMClient {
 
     // MARK: Session
 
+    /// One bootstrap at a time: a search makes several requests at once, and when the service
+    /// pushes back they would each fetch the page again.
+    private var bootTask: Task<Void, Error>?
+
     private func bootstrap(force: Bool = false) async throws {
         if !force, let t = bootstrappedAt, Date().timeIntervalSince(t) < 1800, !visitor.isEmpty { return }
+        if let running = bootTask { return try await running.value }
+        let task = Task { try await self.doBootstrap() }
+        bootTask = task
+        defer { bootTask = nil }
+        try await task.value
+    }
+
+    private func doBootstrap() async throws {
         var req = URLRequest(url: URL(string: origin)!)
         req.setValue(webUA, forHTTPHeaderField: "User-Agent")
         req.setValue(consent, forHTTPHeaderField: "Cookie")
@@ -215,16 +225,134 @@ actor YTMClient {
 
     // MARK: Search and radio
 
+    /// The songs a search finds (its Songs filter's first page).
     func searchSongs(_ query: String) async throws -> [Track] {
-        let v = try await webCall("search", ["query": query, "params": songsFilter])
-        let sections = v["contents"]["tabbedSearchResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"].array
-        var out = [Track]()
-        for s in sections {
-            for item in s["musicShelfRenderer"]["contents"].array {
-                if let t = Self.listItem(item["musicResponsiveListItemRenderer"]) { out.append(t) }
+        try await searchPage(query, filter: .songs).tracks
+    }
+
+    /// One filtered search's first page (an unfiltered one's rows, for `.all`), with the
+    /// token for the next. As the desktop's `search_songs_page` / `search_cards`.
+    func searchPage(_ query: String, filter: SearchFilter) async throws -> SearchPage {
+        var body: [String: Any] = ["query": query]
+        if let p = filter.params { body["params"] = p }
+        let v = try await webCall("search", body)
+        return Self.parseSearchPage(v)
+    }
+
+    /// The page after `token` of a filtered search (the desktop's `search_more`).
+    func searchMore(_ token: String) async throws -> SearchPage {
+        let v = try await webCall("search", ["continuation": token])
+        return Self.parseSearchPage(v)
+    }
+
+    /// Everything a search finds, as the desktop's search page asks for it: songs, videos,
+    /// albums, artists, featured and community playlists, each its own filtered search (a
+    /// filtered search lists about 20 where the unfiltered answer lists 3), all at once; and
+    /// the unfiltered answer for its top result. One that fails leaves its section empty; the
+    /// search fails only when every one of them does.
+    func searchAll(_ query: String) async throws -> SearchResults {
+        // Once here, so the seven requests don't each fetch the visitor ID.
+        try await bootstrap()
+        async let topAsk = topAnswer(query)
+        async let songsAsk = pageResult(query, .songs)
+        async let videosAsk = pageResult(query, .videos)
+        async let albumsAsk = pageResult(query, .albums)
+        async let artistsAsk = pageResult(query, .artists)
+        async let playlistsAsk = pageResult(query, .playlists)
+        async let communityAsk = pageResult(query, .community)
+        let top = await topAsk
+        let songs = await songsAsk
+        let videos = await videosAsk
+        let albums = await albumsAsk
+        let artists = await artistsAsk
+        let playlists = await playlistsAsk
+        let community = await communityAsk
+        try Task.checkCancellation()
+
+        var out = SearchResults(query: query)
+        var firstError: Error?
+        let asked: [(SearchFilter, Result<SearchPage, Error>)] = [
+            (.songs, songs), (.videos, videos), (.albums, albums),
+            (.artists, artists), (.playlists, playlists), (.community, community),
+        ]
+        for (filter, result) in asked {
+            var page = SearchPage()
+            switch result {
+            case .success(let found):
+                page = found
+            case .failure(let error):
+                if firstError == nil { firstError = error }
+                out.failed.insert(filter)
+            }
+            switch filter {
+            case .songs: out.songs = page
+            case .videos: out.videos = page
+            case .albums: out.albums = page
+            case .artists: out.artists = page
+            case .playlists: out.playlists = page
+            case .community:
+                // Only playlists, should the answer carry another kind of row too.
+                page.rows = page.rows.filter { row in
+                    if let c = row.card, case .route(.playlist) = c.kind { return true }
+                    return false
+                }
+                out.community = page
+            case .all: break
             }
         }
+
+        switch top {
+        case .success(let found):
+            out.top = found.top
+            out.related = found.related
+            out.correction = found.correction
+            // The Songs search failed: the unfiltered answer's songs stand in for it.
+            if out.failed.contains(.songs) {
+                out.songs = SearchPage(rows: found.rows.filter { $0.track != nil }, continuation: nil, correction: nil)
+            }
+        case .failure(let error):
+            if firstError == nil { firstError = error }
+        }
+        if out.correction == nil { out.correction = out.songs.correction }
+
+        // No top result from YouTube Music: the artist the words name, else the first song
+        // (as the desktop picks it).
+        if out.top == nil {
+            let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            let artist = out.artists.cards.first { $0.title.caseInsensitiveCompare(words) == .orderedSame }
+            if let artist {
+                out.top = .card(artist)
+            } else if let first = out.songs.tracks.first {
+                out.top = .track(first)
+            }
+        }
+
+        // Some requests failed and nothing came back: an error with a retry, not "No results".
+        if !out.failed.isEmpty, out.top == nil, out.songs.rows.isEmpty, let firstError { throw firstError }
         return out
+    }
+
+    private func pageResult(_ query: String, _ filter: SearchFilter) async -> Result<SearchPage, Error> {
+        do {
+            return .success(try await searchPage(query, filter: filter))
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    private func topAnswer(_ query: String) async -> Result<SearchTopResult, Error> {
+        do {
+            let v = try await webCall("search", ["query": query])
+            return .success(Self.parseSearchTop(v))
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    /// Search terms and likely matches for what is typed so far.
+    func searchSuggestions(_ input: String) async throws -> SearchSuggestions {
+        let v = try await webCall("music/get_search_suggestions", ["input": input])
+        return Self.parseSuggestions(v)
     }
 
     /// Songs like `videoId`: YouTube Music's own radio for it (the first one is the song itself).

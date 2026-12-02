@@ -215,32 +215,157 @@ struct ArtistPage {
     var shelves: [Shelf]
 }
 
+
+// MARK: Search
+
 enum SearchRow {
     case track(Track)
     case card(Card)
 }
 
-enum SearchFilter: CaseIterable, Hashable {
-    case all, songs, albums, artists, playlists
+extension SearchRow {
+    /// What the row stands for (the song, or the page it opens): the same song or page found
+    /// twice has the same key, so a list keeps it once and keeps its identity while it grows.
+    var key: String {
+        switch self {
+        case .track(let t):
+            return "song:" + t.id
+        case .card(let c):
+            switch c.kind {
+            case .song(let t): return "song:" + t.id
+            case .route(let r): return "page:" + String(describing: r)
+            }
+        }
+    }
 
+    var track: Track? {
+        if case .track(let t) = self { return t }
+        if case .card(let c) = self, case .song(let t) = c.kind { return t }
+        return nil
+    }
+
+    var card: Card? {
+        if case .card(let c) = self { return c }
+        return nil
+    }
+}
+
+/// The filters over music.youtube.com's search results, with the `params` its chips send
+/// (the desktop's `Filter` in src/ytm.rs).
+enum SearchFilter: CaseIterable, Hashable {
+    case all, songs, videos, albums, artists, playlists, community
+
+    /// The chip's name.
     var title: String {
         switch self {
         case .all: return "All"
         case .songs: return "Songs"
+        case .videos: return "Videos"
         case .albums: return "Albums"
         case .artists: return "Artists"
-        case .playlists: return "Playlists"
+        case .playlists: return "Featured playlists"
+        case .community: return "Community playlists"
         }
     }
 
-    /// The `params` music.youtube.com's filter chips send.
     var params: String? {
         switch self {
         case .all: return nil
         case .songs: return "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D"
+        case .videos: return "EgWKAQIQAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D"
         case .albums: return "EgWKAQIYAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D"
         case .artists: return "EgWKAQIgAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D"
+        // Playlists made by YouTube Music itself.
         case .playlists: return "EgeKAQQoADgBahIQAxAEEAkQDhAKEAUQERAQEBU%3D"
+        // Playlists made by its listeners.
+        case .community: return "EgeKAQQoAEABahIQAxAEEAkQDhAKEAUQERAQEBU%3D"
         }
     }
+
+    /// Lists of songs (they play), rather than of pages (they open).
+    var isSongs: Bool { self == .songs || self == .videos }
+}
+
+/// "Showing results for …" (YouTube Music searched for the corrected words) or "Did you
+/// mean …" (it searched for what was typed, and suggests the corrected words).
+struct SearchCorrection: Hashable {
+    var query: String
+    var applied: Bool
+}
+
+/// One page of a search: its rows, and the token for the next page (nil at the end).
+struct SearchPage {
+    var rows: [SearchRow] = []
+    var continuation: String?
+    var correction: SearchCorrection?
+
+    var tracks: [Track] { rows.compactMap { $0.track } }
+    var cards: [Card] { rows.compactMap { $0.card } }
+}
+
+/// The "Top result" of an unfiltered search, and the songs or pages its card lists under it.
+struct SearchTopResult {
+    var top: SearchRow?
+    var related: [SearchRow] = []
+    /// Every row of the unfiltered answer, for when the filtered searches fail.
+    var rows: [SearchRow] = []
+    var correction: SearchCorrection?
+}
+
+/// What a search finds, laid out as the desktop's search page: songs, videos, albums,
+/// artists and playlists, each the first page of its own filtered search (so each holds as
+/// many as YouTube Music lists for that filter, with the token for more), and the top result.
+struct SearchResults {
+    var query: String
+    var top: SearchRow?
+    var related: [SearchRow] = []
+    var songs = SearchPage()
+    var videos = SearchPage()
+    var albums = SearchPage()
+    var artists = SearchPage()
+    var playlists = SearchPage()
+    var community = SearchPage()
+    var correction: SearchCorrection?
+    /// The filters whose search failed: their See all asks again rather than showing nothing.
+    var failed: Set<SearchFilter> = []
+
+    var isEmpty: Bool {
+        top == nil && songs.rows.isEmpty && videos.rows.isEmpty && albums.rows.isEmpty
+            && artists.rows.isEmpty && playlists.rows.isEmpty && community.rows.isEmpty
+    }
+
+    /// The first page of a filter's search, as this search already holds it.
+    func page(for filter: SearchFilter) -> SearchPage? {
+        if failed.contains(filter) { return nil }
+        switch filter {
+        case .all: return nil
+        case .songs: return songs
+        case .videos: return videos
+        case .albums: return albums
+        case .artists: return artists
+        case .playlists: return playlists
+        case .community: return community
+        }
+    }
+
+    /// Singles and EPs, which the Albums filter lists among the albums.
+    static func isSingle(_ c: Card) -> Bool {
+        let kind = c.subtitle.components(separatedBy: " • ").first ?? ""
+        return kind == "Single" || kind == "EP"
+    }
+}
+
+/// A search term to complete what is typed: a past search of the account, or a suggestion.
+struct SearchTerm: Hashable {
+    var text: String
+    var fromHistory: Bool
+}
+
+/// What music.youtube.com offers under the field while typing: search terms, and the songs,
+/// artists and albums the words most likely mean.
+struct SearchSuggestions {
+    var terms: [SearchTerm] = []
+    var hits: [SearchRow] = []
+
+    var isEmpty: Bool { terms.isEmpty && hits.isEmpty }
 }
