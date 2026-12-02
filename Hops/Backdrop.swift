@@ -2,11 +2,31 @@ import MetalKit
 import SwiftUI
 import UIKit
 
-/// The desktop's animated cover background (a port of Kawarp, see src/shader.rs): the cover
-/// as a 64×64 texture, domain-warped by two octaves of simplex noise, zoomed, vignetted,
-/// saturated and dithered, with covers cross-fading. One engine draws it for every
-/// screen that shows it. If Metal or the shader isn't available, `ready` is false and the
-/// screens fall back to a plain tint.
+/// How the backdrop is graded where it is drawn, as the desktop grades it.
+struct BackdropLook: Equatable {
+    var intensity: Float
+    var saturation: Float
+    var scale: Float
+    var contrast: Float
+    /// A black shade over the picture, from its top edge to its bottom (the desktop's
+    /// `vgradient` over its pages, which keeps text readable).
+    var shadeTop: Float
+    var shadeBottom: Float
+
+    /// The desktop's pages (`shell::background`): a little less warp and colour than Now
+    /// Playing, zoomed in less, and shaded darker toward the bottom.
+    static let page = BackdropLook(intensity: 0.9, saturation: 1.35, scale: 1.12, contrast: 1.0, shadeTop: 0.12, shadeBottom: 0.55)
+    /// Now Playing (`nowplaying::backdrop`): that screen lays its own scrim over it.
+    static let nowPlaying = BackdropLook(intensity: 1.0, saturation: 1.5, scale: 1.2, contrast: 1.0, shadeTop: 0, shadeBottom: 0)
+}
+
+/// The desktop's animated cover background (a port of Kawarp, see src/shader.rs and
+/// src/art.rs): the cover at 64×64, its dark parts tinted toward its colour and then blurred
+/// heavily, once per cover, so that only soft fields of its colours are left; then, every
+/// frame, domain-warped by two octaves of simplex noise, zoomed, vignetted, saturated,
+/// dimmed and dithered, with covers cross-fading. One engine draws it for every screen that
+/// shows it. If Metal or the shader isn't available, `ready` is false and the screens fall
+/// back to a plain tint.
 final class BackdropEngine {
     static let shared = BackdropEngine()
 
@@ -14,11 +34,19 @@ final class BackdropEngine {
     private var queue: MTLCommandQueue?
     private var pipeline: MTLRenderPipelineState?
     private var textures: [MTLTexture] = []
+    /// How bright each texture's cover is (0...1), to darken bright ones behind white text.
+    private var brightness: [Float] = [0, 0]
     private var cur = 0
     private var blendStart = CACurrentMediaTime() - 10
     private var clock: Float = 0
     private var lastTick = CACurrentMediaTime()
     private static let side = 64
+    /// The cross-fade from one cover to the next (the desktop's `crossfade_secs`).
+    private static let fadeSeconds: Double = 1.4
+    /// Covers are prepared (tinted and blurred) here, off the main thread.
+    private let work = DispatchQueue(label: "hops.backdrop", qos: .userInitiated)
+    /// The newest cover asked for (main thread): one that finishes after a newer one is dropped.
+    private var generation = 0
     /// The views showing the backdrop, to redraw the still ones when the cover changes.
     private let views = NSHashTable<MTKView>.weakObjects()
 
@@ -31,9 +59,19 @@ final class BackdropEngine {
 
     var ready: Bool { pipeline != nil && textures.count == 2 }
 
+    /// The shader's uniforms: all floats, in the same order as `Params` in the shader.
     private struct Params {
         var blend: Float, time: Float, intensity: Float, scale: Float, saturation: Float
         var dim: Float, contrast: Float, dither: Float, resX: Float, resY: Float
+        var shadeTop: Float, shadeBottom: Float, texel: Float
+    }
+
+    /// A cover as the backdrop draws it.
+    private struct Art {
+        /// side×side RGBA, already tinted and blurred.
+        var rgba: [UInt8]
+        /// How bright the cover is overall, 0...1.
+        var brightness: Float
     }
 
     private init() {
@@ -54,19 +92,34 @@ final class BackdropEngine {
         desc.usage = .shaderRead
         textures = (0..<2).compactMap { _ in device.makeTexture(descriptor: desc) }
         if textures.count == 2 {
-            let dark = Self.pixels(from: nil)
-            for t in textures { upload(dark, to: t) }
+            let idle = Self.idleArt()
+            for t in textures { upload(idle.rgba, to: t) }
         }
     }
 
     func register(_ view: MTKView) { views.add(view) }
 
-    /// A new cover: it fades in over the old one. Views drawing on demand (music paused) are
-    /// asked to redraw; `draw` keeps them redrawing until the fade is done.
+    /// A new cover: prepared off the main thread, then it fades in over the old one. Views
+    /// drawing on demand (music paused) are asked to redraw; `draw` keeps them redrawing
+    /// until the fade is done.
     @MainActor func setCover(_ image: UIImage?) {
         guard ready else { return }
+        generation += 1
+        let wanted = generation
+        let cg: CGImage? = image?.cgImage
+        work.async {
+            let art = BackdropEngine.process(cg)
+            DispatchQueue.main.async {
+                if self.generation == wanted { self.show(art) }
+            }
+        }
+    }
+
+    /// Main thread.
+    private func show(_ art: Art) {
         let next = cur ^ 1
-        upload(Self.pixels(from: image), to: textures[next])
+        upload(art.rgba, to: textures[next])
+        brightness[next] = art.brightness
         cur = next
         blendStart = CACurrentMediaTime()
         for v in views.allObjects where v.enableSetNeedsDisplay { v.setNeedsDisplay() }
@@ -89,38 +142,234 @@ final class BackdropEngine {
         }
     }
 
-    /// RGBA bytes of the cover at 64×64, or a dark fill for no cover.
-    private static func pixels(from image: UIImage?) -> [UInt8] {
-        var data = [UInt8](repeating: 0, count: side * side * 4)
-        guard let cg = image?.cgImage else {
-            for i in stride(from: 0, to: data.count, by: 4) { data[i] = 30; data[i + 1] = 30; data[i + 2] = 34; data[i + 3] = 255 }
-            return data
+    // MARK: The cover, prepared once (src/art.rs)
+
+    /// The cover's middle square at side×side, tinted and blurred; the idle backdrop for no cover.
+    private static func process(_ image: CGImage?) -> Art {
+        guard let image, let bytes = squarePixels(image) else { return idleArt() }
+        let count = side * side
+        var r = [Float](repeating: 0, count: count)
+        var g = r
+        var b = r
+        var lumaSum: Float = 0
+        for i in 0..<count {
+            r[i] = Float(bytes[i * 4])
+            g[i] = Float(bytes[i * 4 + 1])
+            b[i] = Float(bytes[i * 4 + 2])
+            lumaSum += (0.299 * r[i] + 0.587 * g[i] + 0.114 * b[i]) / 255
         }
-        data.withUnsafeMutableBytes { raw in
-            guard let ctx = CGContext(
-                data: raw.baseAddress, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
-                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ) else { return }
-            ctx.interpolationQuality = .high
-            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
+        let shownBrightness: Float = lumaSum / Float(count)
+
+        // Kawarp's tint pass: near-black parts are pulled toward the cover's colour, so a
+        // dark cover still gives a coloured backdrop. Scaled by how much colour the cover
+        // has (a greyscale one stays grey), aimed at a dimmed colour (so black doesn't glow).
+        let tint = tintColor(r, g, b)
+        if tint.colour > 0 {
+            for i in 0..<count {
+                let luma: Float = (0.299 * r[i] + 0.587 * g[i] + 0.114 * b[i]) / 255
+                let pull: Float = (1 - smoothstep(0, 0.5, luma)) * 0.45 * tint.colour
+                r[i] += (tint.r - r[i]) * pull
+                g[i] += (tint.g - g[i]) * pull
+                b[i] += (tint.b - b[i]) * pull
+            }
         }
-        return data
+
+        // The blur: three box blurs (each across, then down) of radius 6 on 64 pixels, a wide
+        // Gaussian. What's left is fields of the cover's colours, not a picture.
+        for _ in 0..<3 {
+            r = boxBlur(r, side, 6)
+            g = boxBlur(g, side, 6)
+            b = boxBlur(b, side, 6)
+        }
+
+        var rgba = [UInt8](repeating: 255, count: count * 4)
+        for i in 0..<count {
+            rgba[i * 4] = byte(r[i])
+            rgba[i * 4 + 1] = byte(g[i])
+            rgba[i * 4 + 2] = byte(b[i])
+        }
+        return Art(rgba: rgba, brightness: shownBrightness)
     }
 
-    func draw(in view: MTKView, dim: Float, playing: Bool) {
+    /// RGBA bytes of the image's middle square at side×side, see-through parts on black.
+    private static func squarePixels(_ image: CGImage) -> [UInt8]? {
+        let w = image.width, h = image.height
+        guard w > 0, h > 0 else { return nil }
+        let s = min(w, h)
+        let square: CGImage = image.cropping(to: CGRect(x: (w - s) / 2, y: (h - s) / 2, width: s, height: s)) ?? image
+        let n = side
+        var data = [UInt8](repeating: 0, count: n * n * 4)
+        let drawn: Bool = data.withUnsafeMutableBytes { raw in
+            guard let ctx = CGContext(
+                data: raw.baseAddress, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: n, height: n))
+            ctx.interpolationQuality = .high
+            ctx.draw(square, in: CGRect(x: 0, y: 0, width: n, height: n))
+            return true
+        }
+        return drawn ? data : nil
+    }
+
+    /// The colour the dark parts are pulled toward (0...255 per channel, dimmed to a luma of
+    /// at most 110), and how colourful the cover is (0...1): the desktop's `analyse`, without
+    /// its hue buckets (only the tint needs it here).
+    private static func tintColor(_ r: [Float], _ g: [Float], _ b: [Float]) -> (r: Float, g: Float, b: Float, colour: Float) {
+        let count = r.count
+        var sr: Float = 0, sg: Float = 0, sb: Float = 0, chroma: Float = 0
+        var vr: Float = 0, vg: Float = 0, vb: Float = 0, vw: Float = 0, vivid: Float = 0
+        for i in 0..<count {
+            let pr: Float = r[i] / 255
+            let pg: Float = g[i] / 255
+            let pb: Float = b[i] / 255
+            sr += pr
+            sg += pg
+            sb += pb
+            let mx: Float = max(pr, max(pg, pb))
+            let mn: Float = min(pr, min(pg, pb))
+            chroma += mx - mn
+            // Vivid only where the colour can be seen: saturation runs high in the dark.
+            if mx <= 0.45 { continue }
+            let sat: Float = (mx - mn) / mx
+            let score: Float = sat * sat * (1 - abs(mx - 0.75)) * smoothstep(0.45, 0.6, mx)
+            if score > 0.05 {
+                vr += pr * score
+                vg += pg * score
+                vb += pb * score
+                vw += score
+                vivid += 1
+            }
+        }
+        let n = Float(max(count, 1))
+        let raw: Float = min(1, max(0, chroma / n + vivid / n * 0.35))
+        let colour: Float = smoothstep(0.05, 0.26, raw)
+        var c: (Float, Float, Float)
+        if vw > 0, vivid / n >= 0.015 {
+            c = lift(vr / vw * 255, vg / vw * 255, vb / vw * 255, cap: 3.5)
+        } else {
+            // No bright, vivid area: the mean, lifted gently and faded toward grey as the
+            // colour drains.
+            c = lift(sr / n * 255, sg / n * 255, sb / n * 255, cap: 3.0)
+            let meanLuma: Float = (0.299 * sr + 0.587 * sg + 0.114 * sb) / n
+            let neutral: Float = meanLuma > 0.6 ? 140 : 210
+            let keep: Float = min(1, colour * 2)
+            c = (neutral + (c.0 - neutral) * keep, neutral + (c.1 - neutral) * keep, neutral + (c.2 - neutral) * keep)
+        }
+        let l: Float = 0.299 * c.0 + 0.587 * c.1 + 0.114 * c.2
+        if l > 110 {
+            let k: Float = 110 / l
+            c = (c.0 * k, c.1 * k, c.2 * k)
+        }
+        return (c.0, c.1, c.2, colour)
+    }
+
+    /// Brighter, so it reads on the dark UI, but by no more than `cap`.
+    private static func lift(_ r: Float, _ g: Float, _ b: Float, cap: Float) -> (Float, Float, Float) {
+        let mx: Float = max(1, max(r, max(g, b)))
+        let k: Float = min(cap, max(1, 220 / mx))
+        return (min(255, r * k), min(255, g * k), min(255, b * k))
+    }
+
+    private static func smoothstep(_ a: Float, _ b: Float, _ x: Float) -> Float {
+        let t: Float = min(1, max(0, (x - a) / (b - a)))
+        return t * t * (3 - 2 * t)
+    }
+
+    /// One box blur of `radius` across, then down, edges clamped. `n`×`n` values.
+    private static func boxBlur(_ src: [Float], _ n: Int, _ radius: Int) -> [Float] {
+        let d = Float(2 * radius + 1)
+        var across = [Float](repeating: 0, count: src.count)
+        for y in 0..<n {
+            let row = y * n
+            for x in 0..<n {
+                var acc: Float = 0
+                for k in -radius...radius {
+                    acc += src[row + min(n - 1, max(0, x + k))]
+                }
+                across[row + x] = acc / d
+            }
+        }
+        var out = [Float](repeating: 0, count: src.count)
+        for y in 0..<n {
+            for x in 0..<n {
+                var acc: Float = 0
+                for k in -radius...radius {
+                    acc += across[min(n - 1, max(0, y + k)) * n + x]
+                }
+                out[y * n + x] = acc / d
+            }
+        }
+        return out
+    }
+
+    private static func byte(_ v: Float) -> UInt8 {
+        UInt8(min(255, max(0, v)))
+    }
+
+    /// The desktop's backdrop for when nothing is playing: a dark violet wash.
+    private static func idleArt() -> Art {
+        let n = side
+        var rgba = [UInt8](repeating: 255, count: n * n * 4)
+        for y in 0..<n {
+            for x in 0..<n {
+                let fx = Float(x) / Float(n)
+                let fy = Float(y) / Float(n)
+                let r: Float = 40 + 70 * (1 - fy) * fx
+                let g: Float = 18 + 10 * fy
+                let b: Float = 46 + 60 * fy * (1 - fx)
+                let i = (y * n + x) * 4
+                rgba[i] = byte(r)
+                rgba[i + 1] = byte(g)
+                rgba[i + 2] = byte(b)
+            }
+        }
+        return Art(rgba: rgba, brightness: 0)
+    }
+
+    // MARK: Drawing
+
+    /// The desktop's `ease_in_out`: a cubic, for the cross-fade.
+    private static func easeInOut(_ t: Float) -> Float {
+        let t: Float = min(1, max(0, t))
+        if t < 0.5 { return 4 * t * t * t }
+        let u: Float = -2 * t + 2
+        return 1 - u * u * u / 2
+    }
+
+    /// How much to darken a backdrop whose overall brightness, as shown, is `shown`, for
+    /// white text over it to stay readable (the desktop's `readable_dim`): 1 up to 0.2, then
+    /// easing toward 0.3, never reaching it.
+    static func readableDim(_ shown: Float) -> Float {
+        let knee: Float = 0.2, cap: Float = 0.3
+        guard shown.isFinite, shown > knee else { return 1 }
+        let room: Float = cap - knee
+        let eased: Float = knee + room * (1 - Float(exp(Double(-(shown - knee) / room))))
+        return eased / shown
+    }
+
+    func draw(in view: MTKView, dim: Float, animate: Bool, look: BackdropLook) {
         guard ready, let pipeline, let queue,
               let drawable = view.currentDrawable, let pass = view.currentRenderPassDescriptor else { return }
         let now = CACurrentMediaTime()
         let dt = now - lastTick
         lastTick = now
-        if playing { clock += Float(min(dt, 0.1)) }
+        if animate { clock += Float(min(dt, 0.1)) }
 
-        let t = Float(min(1, max(0, (now - blendStart) / 1.4)))
-        let eased = t * t * (3 - 2 * t)
+        let t = Float(min(1, max(0, (now - blendStart) / Self.fadeSeconds)))
+        let eased = Self.easeInOut(t)
+        let old = brightness[cur ^ 1]
+        let shown: Float = old + (brightness[cur] - old) * eased
+        // As the desktop does: darker still where a bright cover would show too bright
+        // (the shade drawn over it counted in).
+        let shade: Float = 1 - (look.shadeTop + look.shadeBottom) * 0.5
+        let level: Float = dim * Self.readableDim(shown * dim * shade)
         var p = Params(
-            blend: eased, time: clock, intensity: 1.0, scale: 1.2, saturation: 1.5,
-            dim: dim, contrast: 1.0, dither: 0.006,
-            resX: Float(view.drawableSize.width), resY: Float(view.drawableSize.height)
+            blend: eased, time: clock, intensity: look.intensity, scale: look.scale, saturation: look.saturation,
+            dim: level, contrast: look.contrast, dither: 0.006,
+            resX: Float(view.drawableSize.width), resY: Float(view.drawableSize.height),
+            shadeTop: look.shadeTop, shadeBottom: look.shadeBottom, texel: 1 / Float(Self.side)
         )
         guard let cb = queue.makeCommandBuffer(), let enc = cb.makeRenderCommandEncoder(descriptor: pass) else { return }
         enc.setRenderPipelineState(pipeline)
@@ -161,6 +410,7 @@ final class BackdropEngine {
     struct Params {
         float blend; float time; float intensity; float scale; float saturation;
         float dim; float contrast; float dither; float resX; float resY;
+        float shadeTop; float shadeBottom; float texel;
     };
 
     vertex VOut bd_vertex(uint vid [[vertex_id]]) {
@@ -204,6 +454,16 @@ final class BackdropEngine {
         return fract((p.x + p.y) * p.z);
     }
 
+    // Four taps around p, d apart: smooths the steps linear filtering leaves when a 64 px
+    // texture is stretched across the screen.
+    float3 soft4(texture2d<float> t, sampler s, float2 p, float d) {
+        float3 c = t.sample(s, p + float2(d, d)).rgb;
+        c += t.sample(s, p + float2(-d, d)).rgb;
+        c += t.sample(s, p + float2(d, -d)).rgb;
+        c += t.sample(s, p + float2(-d, -d)).rgb;
+        return c * 0.25;
+    }
+
     fragment float4 bd_fragment(VOut in [[stage_in]],
                                 texture2d<float> ta [[texture(0)]],
                                 texture2d<float> tb [[texture(1)]],
@@ -222,7 +482,11 @@ final class BackdropEngine {
             float2 warp = float2(n1 * 0.65 + n3 * 0.35, n2 * 0.65 + n4 * 0.35) * centerWeight;
             w = clamp(uv + warp * u.intensity, 0.0, 1.0);
         }
-        float3 color = mix(tb.sample(smp, w).rgb, ta.sample(smp, w).rgb, u.blend);
+        float d = u.texel * 1.5;
+        float3 color = soft4(ta, smp, w, d);
+        if (u.blend < 1.0) {
+            color = mix(soft4(tb, smp, w, d), color, u.blend);
+        }
         float2 c = in.uv - 0.5;
         color *= 1.0 - dot(c, c) * 0.3;
         float gray = dot(color, float3(0.299, 0.587, 0.114));
@@ -230,6 +494,9 @@ final class BackdropEngine {
         color = (color - 0.5) * u.contrast + 0.5;
         color *= u.dim;
         color += (hash3(float3(floor(in.uv * float2(u.resX, u.resY)), floor(u.time * 30.0))) - 0.5) * u.dither;
+        // Darker toward the bottom, where the text and the bars are.
+        float shade = mix(u.shadeTop, u.shadeBottom, in.uv.y);
+        color *= 1.0 - shade;
         return float4(color, 1.0);
     }
     """#
@@ -254,12 +521,17 @@ final class BackdropMTKView: MTKView {
     }
 }
 
-/// One MTKView drawing the backdrop. It sleeps unless its screen is showing; while music is
-/// paused the picture is still, so it draws only when needed (a new cover, a resize, shown again).
+/// One MTKView drawing the backdrop. It sleeps unless its screen is showing; while the picture
+/// is still (music paused, or Reduce Motion) it draws only when needed (a new cover, a
+/// resize, shown again).
 struct BackdropView: UIViewRepresentable {
     let dim: Float
     let active: Bool
-    let playing: Bool
+    /// The warp flows (music playing, and motion allowed).
+    let animate: Bool
+    /// Frames a second while it flows.
+    let fps: Int
+    let look: BackdropLook
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -273,23 +545,31 @@ struct BackdropView: UIViewRepresentable {
         v.isPaused = true
         v.enableSetNeedsDisplay = false
         BackdropEngine.shared.register(v)
-        context.coordinator.dim = dim
-        context.coordinator.playing = playing
-        Self.apply(v, active: active, playing: playing)
+        update(context.coordinator)
+        Self.apply(v, active: active, animate: animate, fps: fps)
         return v
     }
 
     func updateUIView(_ v: MTKView, context: Context) {
-        context.coordinator.dim = dim
-        context.coordinator.playing = playing
-        Self.apply(v, active: active, playing: playing)
+        let c = context.coordinator
+        // A still picture graded differently needs drawing again.
+        let regrade = c.look != look || c.dim != dim
+        update(c)
+        Self.apply(v, active: active, animate: animate, fps: fps)
+        if regrade, v.enableSetNeedsDisplay { v.setNeedsDisplay() }
+    }
+
+    private func update(_ c: Coordinator) {
+        c.dim = dim
+        c.animate = animate
+        c.look = look
     }
 
     /// Touches the view only where something changed: SwiftUI calls this on every update.
-    private static func apply(_ v: MTKView, active: Bool, playing: Bool) {
-        if playing {
+    private static func apply(_ v: MTKView, active: Bool, animate: Bool, fps: Int) {
+        if animate {
             if v.enableSetNeedsDisplay { v.enableSetNeedsDisplay = false }
-            if v.preferredFramesPerSecond != 20 { v.preferredFramesPerSecond = 20 }
+            if v.preferredFramesPerSecond != fps { v.preferredFramesPerSecond = fps }
             if v.isPaused != !active { v.isPaused = !active }
         } else {
             if !v.isPaused { v.isPaused = true }
@@ -301,10 +581,11 @@ struct BackdropView: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, MTKViewDelegate {
-        var dim: Float = 0.45
-        var playing = false
+        var dim: Float = 0.5
+        var animate = false
+        var look = BackdropLook.page
         func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
-        func draw(in view: MTKView) { BackdropEngine.shared.draw(in: view, dim: dim, playing: playing) }
+        func draw(in view: MTKView) { BackdropEngine.shared.draw(in: view, dim: dim, animate: animate, look: look) }
     }
 }
 
@@ -312,7 +593,9 @@ struct BackdropView: UIViewRepresentable {
 /// that isn't available or is switched off.
 struct AmbientTint: View {
     var tab: AppTab?
-    var dim: Float = 0.42
+    /// How bright the cover shows (the desktop's pages: 0.5), before bright covers are
+    /// darkened further and, on the pages, the shade toward the bottom.
+    var dim: Float = 0.5
     /// Now Playing's own backdrop: the screens under its sheet pause while it's up.
     var onTop = false
 
@@ -322,10 +605,12 @@ struct AmbientTint: View {
     @Environment(\.screenTab) private var screenTab
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("coverBackground") private var coverBackground = true
     @State private var visible = true
+    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
 
-    init(tab: AppTab? = nil, dim: Float = 0.42, onTop: Bool = false) {
+    init(tab: AppTab? = nil, dim: Float = 0.5, onTop: Bool = false) {
         self.tab = tab
         self.dim = dim
         self.onTop = onTop
@@ -339,10 +624,13 @@ struct AmbientTint: View {
         return !player.showNowPlaying && (owner == nil || ui.tab == owner)
     }
 
+    /// With Reduce Motion the colours stay still (a new cover still fades in).
+    private var animate: Bool { player.isPlaying && !reduceMotion }
+
     var body: some View {
         Group {
             if coverBackground, scheme == .dark, BackdropEngine.shared.ready {
-                BackdropView(dim: dim, active: active, playing: player.isPlaying)
+                BackdropView(dim: dim, active: active, animate: animate, fps: lowPower ? 10 : 20, look: onTop ? .nowPlaying : .page)
             } else {
                 LinearGradient(
                     colors: [theme.ambient.opacity(scheme == .dark ? 0.95 : 0.3), Color(.systemBackground)],
@@ -353,6 +641,10 @@ struct AmbientTint: View {
         .ignoresSafeArea()
         .onAppear { visible = true }
         .onDisappear { visible = false }
+        // Low Power Mode: the colours flow at half the frame rate.
+        .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name.NSProcessInfoPowerStateDidChange)) { _ in
+            DispatchQueue.main.async { lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled }
+        }
     }
 }
 

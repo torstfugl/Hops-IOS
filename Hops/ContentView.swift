@@ -83,17 +83,23 @@ struct ContentView: View {
         .task(id: ratingKey) { await loadRating() }
         .overlay(alignment: .bottom) {
             if !ui.searching {
+                // Two floating pills: the mini player stacked on the tab bar.
                 VStack(spacing: 0) {
                     MiniPlayer()
                     TabBar(selection: $ui.tab) { nav.reselect($0) }
                 }
                 // The pill rises into place when the first song starts.
                 .animation(.spring(response: 0.4, dampingFraction: 0.85), value: player.current == nil)
+                // Without a home indicator there's no margin under the bars: keep them off the edge.
+                .padding(.bottom, barsDrop > 0 ? 0 : 8)
                 .background(
                     GeometryReader { g in
                         Color.clear.preference(key: BottomBarHeightKey.self, value: g.size.height)
                     }
                 )
+                // Into the home indicator's margin, as far as clears the indicator. (After the
+                // measurement: the screens' content keeps clear of the bars either way.)
+                .offset(y: barsDrop)
                 .transition(barsTransition)
             }
         }
@@ -113,6 +119,17 @@ struct ContentView: View {
             SignInView().environmentObject(auth)
         }
         .modifier(RootPickerIfReady(center: actions))
+    }
+
+    /// How far the floating bars sink below the safe area, into the home indicator's margin
+    /// (34 pt on iPhones that have one, 0 on those with a Home button): far enough that the
+    /// tab pill doesn't hover high above the edge, not so far it meets the indicator.
+    private var barsDrop: CGFloat {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let windows: [UIWindow] = scenes.flatMap { $0.windows }
+        let window: UIWindow? = windows.first(where: { $0.isKeyWindow }) ?? windows.first
+        let inset: CGFloat = window?.safeAreaInsets.bottom ?? 0
+        return min(12, (inset * 0.4).rounded())
     }
 
     /// The song Now Playing shows while it is open, nil otherwise.
@@ -150,40 +167,70 @@ private struct RootPickerIfReady: ViewModifier {
     }
 }
 
+/// The tabs as a floating glass pill, like the mini player's above it: the selected tab sits
+/// in a capsule that slides to the one tapped.
 struct TabBar: View {
     @Binding var selection: AppTab
     /// The tab already selected was tapped again (back to its first page, or to its top).
     var reselect: (AppTab) -> Void = { _ in }
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var highlight
 
     private func traits(_ t: AppTab) -> AccessibilityTraits {
         selection == t ? [.isButton, .isSelected] : .isButton
     }
 
     private func tap(_ t: AppTab) {
-        if selection == t { reselect(t) } else { selection = t }
+        if selection == t {
+            reselect(t)
+        } else {
+            Haptics.selection()
+            selection = t
+        }
+    }
+
+    /// The capsule slides; with Reduce Motion it just moves.
+    private var slide: Animation? {
+        reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.82)
     }
 
     var body: some View {
         HStack(spacing: 0) {
             ForEach(AppTab.allCases, id: \.self) { t in
-                Button { tap(t) } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: t.icon).font(.system(size: 20))
-                        Text(t.title).font(.caption2).lineLimit(1).minimumScaleFactor(0.7)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .foregroundColor(selection == t ? .accentColor : .secondary)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(PressableStyle(scale: 0.92))
-                .accessibilityLabel(t.title)
-                .accessibilityAddTraits(traits(t))
+                Button { tap(t) } label: { item(t) }
+                    .buttonStyle(PressableStyle(scale: 0.92))
+                    .accessibilityLabel(t.title)
+                    .accessibilityAddTraits(traits(t))
             }
         }
+        .animation(slide, value: selection)
         // The largest text sizes would push the bar over the content: it stops growing here.
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        .padding(.top, 8).padding(.bottom, 4)
-        .background(.bar, ignoresSafeAreaEdges: .bottom)
+        .padding(5)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().stroke(Color.primary.opacity(0.1)))
+        .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
+        .padding(.horizontal, 12)
+    }
+
+    private func item(_ t: AppTab) -> some View {
+        let selected: Bool = selection == t
+        return VStack(spacing: 2) {
+            Image(systemName: t.icon).font(.system(size: 18, weight: .medium))
+            Text(t.title).font(.caption2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.7)
+        }
+        .foregroundColor(selected ? .accentColor : .secondary)
+        // As tall as the mini player's pill above, with the pill's padding; well over 44 pt.
+        .frame(maxWidth: .infinity, minHeight: 50)
+        .background {
+            if selected {
+                Capsule()
+                    .fill(Color.primary.opacity(0.14))
+                    .matchedGeometryEffect(id: "selectedTab", in: highlight)
+            }
+        }
+        .contentShape(Rectangle())
     }
 }
 
