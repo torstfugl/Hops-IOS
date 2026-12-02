@@ -54,7 +54,7 @@ struct HomeView: View {
                                 .task(id: shown.continuation) { await loadMore() }
                         }
                     } else if let error {
-                        ErrorView(message: error) { Task { await reload() } }.padding(.top, 80)
+                        errorView(error)
                     }
                 }
                 .padding(.vertical, 8)
@@ -72,6 +72,18 @@ struct HomeView: View {
     }
 
     private static let topID = "home-top"
+
+    /// The feed couldn't load and none was saved. Offline, the downloads (if any) still play.
+    private func errorView(_ message: String) -> some View {
+        VStack(spacing: 4) {
+            ErrorView(message: message) { Task { await reload() } }
+            if message == offlineMessage {
+                OfflineDownloadsLink()
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 80)
+    }
 
     /// To the chips (or the first shelf when there are none).
     private func scrollToTop(_ proxy: ScrollViewProxy) {

@@ -85,6 +85,8 @@ struct SettingsView: View {
                     Text("Autoplay keeps playing songs like the last one when the queue runs out. \"Play together\" lets Hops play over another app's audio instead of pausing it; the lock screen controls may then stay with the other app, and an app that doesn't allow mixing (most music and video apps) still stops Hops if it starts after.")
                 }
 
+                DownloadsSettingsSection()
+
                 Section("Privacy") {
                     Button("Clear recently played") { confirmClearRecent = true }
                         .confirmationDialog("Clear recently played?", isPresented: $confirmClearRecent, titleVisibility: .visible) {

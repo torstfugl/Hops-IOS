@@ -16,6 +16,7 @@ struct CollectionView: View {
     @State private var banner: String?
     /// The description shown whole (it starts clamped to a few lines).
     @State private var descriptionExpanded = false
+    @AppStorage(DownloadsFeature.key) private var downloadsEnabled = true
 
     init(id: String, isAlbum: Bool) {
         self.isAlbum = isAlbum
@@ -173,6 +174,9 @@ struct CollectionView: View {
                 .buttonStyle(.bordered)
             }
             .padding(.top, 4)
+            if downloadsEnabled && !c.tracks.isEmpty {
+                CollectionDownloadButton(tracks: c.tracks)
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 8)
