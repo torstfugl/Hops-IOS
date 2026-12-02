@@ -56,6 +56,8 @@ struct ToastOverlay: View {
     @EnvironmentObject private var ui: UIState
     @EnvironmentObject private var player: PlayerService
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The download failure last shown, so the same one isn't shown twice.
+    @State private var shownDownloadFailure: UUID?
 
     private var transition: AnyTransition {
         reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity)
@@ -80,6 +82,16 @@ struct ToastOverlay: View {
             guard message != nil, let track = player.current else { return }
             watchFailure(of: track)
         }
+        // Only this closure runs as the store changes: the overlay doesn't redraw with it.
+        .onReceive(DownloadStore.shared.$failure) { failure in
+            showDownloadFailure(failure)
+        }
+    }
+
+    private func showDownloadFailure(_ failure: (id: UUID, message: String)?) {
+        guard let failure, failure.id != shownDownloadFailure else { return }
+        shownDownloadFailure = failure.id
+        center.show(failure.message, icon: "exclamationmark.triangle.fill")
     }
 
     /// A failure the player recovers from on its own (it skips to the next song) clears the

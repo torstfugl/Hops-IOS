@@ -90,6 +90,13 @@ final class PlayerService: ObservableObject {
     /// The song loading now came from `streams`, and has not played yet: if it fails, it is
     /// fetched afresh once (see `retryUncached`) instead of skipped.
     private var startedFromCache = false
+    /// The song loading or playing comes from its downloaded file (see `start`): none of the
+    /// stream's fallbacks (HLS, a fresh resolve, the early-end checks) apply to it, and if the
+    /// file fails it is removed and the song loaded from the network instead.
+    private var playingLocal = false
+    /// The song whose downloaded file just failed: loaded from the network, not the file, so
+    /// a bad file is tried only once.
+    private var skipLocal: String?
     /// Must match `YTMClient.playerUA` (the stream URLs are fetched for that client); a
     /// constant here so `begin` needn't hop to the YTMClient actor on its way to playing.
     private static let playbackUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
@@ -387,6 +394,27 @@ final class PlayerService: ObservableObject {
         // ever be stored under its own song's id, never used for another).
         prefetch?.task.cancel()
         prefetch = nil
+        // Downloaded: played from the file, with no network call at all. Nothing of a stream
+        // is left from the song before (`currentStream`, `usingProgressive`), so no fallback
+        // meant for a stream can act on the file. The load goes through `loadTask` and `begin`
+        // as a stream's does, so pause, a seek while it loads and interruptions work the same.
+        if skipLocal != track.id { skipLocal = nil }
+        let local: URL? = skipLocal == track.id ? nil : DownloadStore.shared.localURL(for: track.id)
+        if let local {
+            plog("playing #\(i) from its download")
+            playingLocal = true
+            currentStream = nil
+            usingProgressive = false
+            startedFromCache = false
+            update(\.duration, Self.settle(list: listDuration(track), stream: nil, item: nil, fallback: duration))
+            loadTask = Task { [weak self] in
+                guard let self, !Task.isCancelled, self.current?.id == track.id else { return }
+                await self.begin(url: local, progressive: false, from: 0)
+            }
+            topUpRadioIfNeeded()
+            return
+        }
+        playingLocal = false
         // Prefetched (or played lately): no network call before the song starts.
         let cached = cachedStream(track.id)
         startedFromCache = cached != nil
@@ -421,6 +449,14 @@ final class PlayerService: ObservableObject {
         topUpRadioIfNeeded()
     }
 
+    /// The list's length of `track`; for a downloaded song without one, its download's.
+    private func listDuration(_ track: Track?) -> Double? {
+        guard let track else { return nil }
+        if let d = track.duration { return d }
+        guard playingLocal else { return nil }
+        return DownloadStore.shared.items[track.id]?.track.duration
+    }
+
     /// How long the song is. AVPlayer's own figure can be wrong for these streams (a song that
     /// ends at 3:00 showing 7:00), so it is checked against YouTube's and the list's: with
     /// three figures the middle one wins, with two YouTube's, and AVPlayer's only when it
@@ -442,8 +478,14 @@ final class PlayerService: ObservableObject {
         // Another song started meanwhile: leave the player to it.
         guard !Task.isCancelled else { return }
         usingProgressive = progressive
-        // "AVURLAssetHTTPHeaderFieldsKey" is the long-standing (undocumented) option for request headers.
-        let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": ["User-Agent": ua]])
+        // "AVURLAssetHTTPHeaderFieldsKey" is the long-standing (undocumented) option for request
+        // headers. A downloaded file needs none.
+        let asset: AVURLAsset
+        if url.isFileURL {
+            asset = AVURLAsset(url: url)
+        } else {
+            asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": ["User-Agent": ua]])
+        }
         let item = AVPlayerItem(asset: asset)
         dropItemObservers()
 
@@ -456,7 +498,7 @@ final class PlayerService: ObservableObject {
                     self.update(\.isLoading, false)
                     let d = item.duration.seconds
                     self.plog("ready: player says \(d.isFinite ? Int(d) : -1)s, list \(Int(self.current?.duration ?? 0))s, stream \(Int(self.currentStream?.duration ?? 0))s")
-                    self.update(\.duration, Self.settle(list: self.current?.duration, stream: self.currentStream?.duration, item: d.isFinite ? d : nil, fallback: self.duration))
+                    self.update(\.duration, Self.settle(list: self.listDuration(self.current), stream: self.currentStream?.duration, item: d.isFinite ? d : nil, fallback: self.duration))
                     self.updateNowPlayingInfo()
                     self.watchStall()
                     // A seek asked for while it loaded (begin applies it itself when it waits).
@@ -560,6 +602,10 @@ final class PlayerService: ObservableObject {
     }
 
     private func itemFailed(_ error: Error?) {
+        if playingLocal {
+            localFileFailed(error)
+            return
+        }
         if retryUncached() { return }
         // Not kept for a replay: its stream has just failed.
         if let id = current?.id { streams[id] = nil }
@@ -568,6 +614,18 @@ final class PlayerService: ObservableObject {
         } else {
             failed(error ?? PlaybackError.noStream)
         }
+    }
+
+    /// The downloaded file wouldn't play (damaged, or deleted under it): it is removed, and
+    /// the song loaded from the network instead, once (`skipLocal`), from where it was.
+    private func localFileFailed(_ error: Error?) {
+        guard let track = current else { return }
+        plog("download of \(track.title) failed to play (\(error?.localizedDescription ?? "no error")): removed, loading it from the network")
+        playingLocal = false
+        skipLocal = track.id
+        DownloadStore.shared.remove(track.id)
+        let at: Double = pendingSeek ?? position
+        start(index: index, play: wantsPlayback, from: at.isFinite && at > 0 ? at : 0)
     }
 
     private func plog(_ text: String) { PlaybackLog.shared.add(text) }
@@ -894,6 +952,8 @@ final class PlayerService: ObservableObject {
         let remaining = max(0, duration - position)
         guard remaining + 60 < Self.streamTTL else { return }
         guard cachedStream(next.id, ahead: remaining + 30) == nil else { return }
+        // Downloaded: it plays from its file, nothing to fetch.
+        guard DownloadStore.shared.state(next.id) != .done else { return }
         if let running = prefetch {
             if running.id == next.id { return }
             running.task.cancel()

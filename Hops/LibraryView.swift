@@ -6,6 +6,7 @@ struct LibraryView: View {
     @Environment(\.toasts) private var toasts
     @State private var confirmSignOut = false
     @State private var confirmClearRecent = false
+    @AppStorage(DownloadsFeature.key) private var downloadsEnabled = true
 
     var body: some View {
         ZStack {
@@ -34,6 +35,12 @@ struct LibraryView: View {
                             .buttonStyle(AccentButtonStyle())
                         }
                         .padding(.vertical, 6)
+                    }
+                }
+
+                if downloadsEnabled {
+                    Section("On this iPhone") {
+                        NavigationLink { DownloadsView() } label: { DownloadsLinkLabel() }
                     }
                 }
 

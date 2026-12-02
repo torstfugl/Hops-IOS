@@ -239,8 +239,22 @@ struct TrackRow: View {
     var highlighted = false
     var number: Int?
     @EnvironmentObject var player: PlayerService
+    /// This song's download, watched on its own: a download's progress redraws only its rows.
+    @StateObject private var download = DownloadStateWatcher()
 
     var body: some View {
+        row
+            .onAppear { download.watch(track.id) }
+            .onChange(of: track.id) { download.watch($0) }
+    }
+
+    /// The download mark to show, nil for none.
+    private var downloadMark: DownloadState? {
+        let state: DownloadState = download.shown(for: track.id)
+        return state == .none ? nil : state
+    }
+
+    private var row: some View {
         HStack(spacing: 12) {
             if let number {
                 ZStack {
@@ -264,6 +278,7 @@ struct TrackRow: View {
                 Text(number == nil ? track.subtitle : track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 0)
+            if let mark = downloadMark { DownloadBadge(state: mark) }
             if let d = track.duration { Text(formatTime(d)).font(.caption).monospacedDigit().foregroundStyle(.secondary) }
         }
         .contentShape(Rectangle())

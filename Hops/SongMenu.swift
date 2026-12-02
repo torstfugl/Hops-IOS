@@ -52,11 +52,15 @@ struct SongMenuItems: View {
     var inMenu = false
     /// A song taken out of the playlist the list shows: the list drops its row.
     var onRemoved: ((Track) -> Void)?
+    /// The song's download state, from the menu's host (which watches it, so the menu is
+    /// rebuilt when it changes); nil reads it from the store as the menu is built.
+    var downloadState: DownloadState? = nil
 
     var body: some View {
         queueItems
         playItems
         accountItems
+        downloadItems
         Divider()
         goItems
         Divider()
@@ -99,6 +103,21 @@ struct SongMenuItems: View {
         }
     }
 
+    @ViewBuilder private var downloadItems: some View {
+        if DownloadsFeature.enabled {
+            switch currentDownloadState {
+            case .none:
+                Button { download() } label: { Label("Download", systemImage: "arrow.down.circle") }
+            case .queued, .downloading:
+                Button { cancelDownload() } label: { Label("Cancel download", systemImage: "xmark.circle") }
+            case .done:
+                Button(role: .destructive) { removeDownload() } label: {
+                    Label("Remove download", systemImage: "trash")
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var goItems: some View {
         Button { startRadio() } label: {
             Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
@@ -126,6 +145,10 @@ struct SongMenuItems: View {
     }
 
     // MARK: What shows
+
+    private var currentDownloadState: DownloadState {
+        downloadState ?? DownloadStore.shared.state(track.id)
+    }
 
     private var showsPlayItems: Bool {
         switch context {
@@ -197,6 +220,30 @@ struct SongMenuItems: View {
         }
     }
 
+    /// Each checks the store again: the menu may have been built before the state changed.
+    private func download() {
+        let store = DownloadStore.shared
+        guard store.state(track.id) == .none else { return }
+        store.download([track])
+        Haptics.success()
+        center.toasts?.show("Downloading “\(track.title)”", icon: "arrow.down.circle")
+    }
+
+    private func cancelDownload() {
+        let store = DownloadStore.shared
+        switch store.state(track.id) {
+        case .queued, .downloading: store.cancel(track.id)
+        case .none, .done: return
+        }
+    }
+
+    private func removeDownload() {
+        let store = DownloadStore.shared
+        guard store.state(track.id) == .done else { return }
+        store.remove(track.id)
+        center.toasts?.show("Download removed", icon: "trash")
+    }
+
     /// Only if the song is still where the menu found it (the queue may have moved on).
     private func stillAt(_ index: Int, in player: PlayerService) -> Bool {
         player.queue.indices.contains(index) && player.queue[index].id == track.id && index > player.index
@@ -238,13 +285,19 @@ private struct SongMenuModifier: ViewModifier {
     let context: SongMenuContext
     let onRemoved: ((Track) -> Void)?
     @Environment(\.songActions) private var center
+    /// The song's download, so the menu says Download, Cancel or Remove as it now is.
+    @StateObject private var download = DownloadStateWatcher(coarse: true)
 
     func body(content: Content) -> some View {
-        content.contextMenu {
-            if let center {
-                SongMenuItems(track: track, context: context, center: center, inMenu: false, onRemoved: onRemoved)
+        content
+            .contextMenu {
+                if let center {
+                    SongMenuItems(track: track, context: context, center: center, inMenu: false,
+                                  onRemoved: onRemoved, downloadState: download.shown(for: track.id))
+                }
             }
-        }
+            .onAppear { download.watch(track.id) }
+            .onChange(of: track.id) { download.watch($0) }
     }
 }
 
@@ -273,15 +326,20 @@ struct SongMoreButton: View {
     var context: SongMenuContext = .list
     var onRemoved: ((Track) -> Void)?
     @Environment(\.songActions) private var center
+    /// The song's download, so the menu says Download, Cancel or Remove as it now is.
+    @StateObject private var download = DownloadStateWatcher(coarse: true)
 
     var body: some View {
         if let center {
             Menu {
-                SongMenuItems(track: track, context: context, center: center, inMenu: true, onRemoved: onRemoved)
+                SongMenuItems(track: track, context: context, center: center, inMenu: true,
+                              onRemoved: onRemoved, downloadState: download.shown(for: track.id))
             } label: {
                 moreGlyph
             }
             .accessibilityLabel("More actions for \(track.title)")
+            .onAppear { download.watch(track.id) }
+            .onChange(of: track.id) { download.watch($0) }
         }
     }
 
