@@ -1,17 +1,4 @@
-import AVKit
 import SwiftUI
-
-/// The system's AirPlay speaker picker.
-struct AirPlayButton: UIViewRepresentable {
-    func makeUIView(context: Context) -> AVRoutePickerView {
-        let v = AVRoutePickerView()
-        v.tintColor = .white
-        v.activeTintColor = .systemRed
-        v.prioritizesVideoDevices = false
-        return v
-    }
-    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
-}
 
 private enum NowPlayingPane { case art, lyrics, queue }
 
@@ -22,6 +9,8 @@ struct NowPlayingView: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @AppStorage("ambientLight") private var ambientLight = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Room kept for the title and artist under the big cover; it grows with the text size.
+    @ScaledMetric(relativeTo: .title3) private var titleReserve: CGFloat = 74
     @State private var pane: NowPlayingPane = .art
     @State private var controlsVisible = true
     @State private var hideTask: Task<Void, Never>?
@@ -31,42 +20,23 @@ struct NowPlayingView: View {
     /// not set up in the frames the cover and title are moving in.
     @State private var mounted: NowPlayingPane = .art
     @State private var revealTask: Task<Void, Never>?
+    @State private var showRouteSheet = false
+    @StateObject private var routes = AirPlayRouteController()
     @Namespace private var morph
 
-    private var artSide: CGFloat { min(UIScreen.main.bounds.width - 56, 460) }
+    /// Space above the content, under the sheet's grabber.
+    private static let topInset: CGFloat = 22
+    /// What the big layout needs besides the cover and the title: the gaps, the seek bar,
+    /// the transport row and the bottom row (see `layout(in:)`), with some slack for an
+    /// error line under the title.
+    private static let chromeHeight: CGFloat = 240
 
     var body: some View {
         ZStack {
-            AmbientTint(dim: 0.55, onTop: true)
-            LinearGradient(colors: [.black.opacity(0.1), .black.opacity(0.55)], startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea()
-            VStack(spacing: 14) {
-                if pane == .art { Spacer(minLength: 0) }
-                header.padding(.horizontal, 28)
-                Group {
-                    if pane != .art && mounted == pane {
-                        paneContent.transition(.opacity)
-                    } else {
-                        Spacer(minLength: 0)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                VStack(spacing: 14) {
-                    ProgressSection(clock: player.clock, duration: player.duration) { player.seek(to: $0) }
-                        .padding(.horizontal, 28)
-                    controls
-                    bottomBar
-                }
-                .opacity(controlsVisible ? 1 : 0)
-                .allowsHitTesting(controlsVisible)
-                // Only the lyrics and queue buttons' tint changes here on a pane switch: a short
-                // fade, not the morph's spring.
-                .animation(.easeInOut(duration: 0.2), value: pane)
+            backdrop
+            GeometryReader { geo in
+                layout(in: geo.size)
             }
-            .padding(.top, 26)
-            // The morph's spring covers the header and the pane content only, not the backdrop.
-            .animation(paneAnimation, value: pane)
         }
         .foregroundColor(.white)
         .preferredColorScheme(.dark)
@@ -77,6 +47,74 @@ struct NowPlayingView: View {
         .onChange(of: player.isPlaying) { _ in poke() }
         // The "⋯" menu's playlist picker and toasts.
         .nowPlayingSongActions()
+    }
+
+    private var backdrop: some View {
+        ZStack {
+            AmbientTint(dim: 0.55, onTop: true)
+            LinearGradient(colors: [.black.opacity(0.1), .black.opacity(0.55)], startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+        }
+    }
+
+    /// The big layout keeps the cover, title, seek bar and transport together in the upper
+    /// part of the sheet, where a thumb reaches play without stretching; what height is left
+    /// goes under the transport, above the compact bottom row. The cover is sized to the
+    /// sheet's width and height both, so a small iPhone shrinks it rather than clip anything.
+    /// With lyrics or the queue up, their pane takes the middle and the transport sits low.
+    private func layout(in size: CGSize) -> some View {
+        let side = artSide(for: size)
+        return VStack(spacing: 0) {
+            if pane == .art {
+                Spacer(minLength: 4).frame(maxHeight: 30)
+            }
+            header(side: side).padding(.horizontal, 28)
+            if pane != .art {
+                paneArea
+            }
+            transport
+            if pane == .art {
+                Spacer(minLength: 12)
+            }
+            bottomBar
+        }
+        .padding(.top, Self.topInset)
+        .frame(width: size.width, height: size.height, alignment: .top)
+        // The morph's spring covers the header, the pane content and the transport moving
+        // between the layouts, not the backdrop.
+        .animation(paneAnimation, value: pane)
+    }
+
+    /// The big cover's side: the sheet's width less its margins, at most 460 pt, and no more
+    /// than the height leaves once the title and the controls have their room.
+    private func artSide(for size: CGSize) -> CGFloat {
+        let byWidth = min(size.width - 56, 460)
+        let byHeight = size.height - Self.topInset - Self.chromeHeight - titleReserve
+        return max(120, min(byWidth, byHeight))
+    }
+
+    private var paneArea: some View {
+        Group {
+            if mounted == pane {
+                paneContent.transition(.opacity)
+            } else {
+                Spacer(minLength: 0)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.top, 10)
+    }
+
+    /// The seek bar and the transport row.
+    private var transport: some View {
+        VStack(spacing: 12) {
+            ProgressSection(clock: player.clock, duration: player.duration) { player.seek(to: $0) }
+                .padding(.horizontal, 28)
+            controls
+        }
+        .padding(.top, pane == .art ? 20 : 6)
+        .opacity(controlsVisible ? 1 : 0)
+        .allowsHitTesting(controlsVisible)
     }
 
     /// The cover and title morph between the layouts; with Reduce Motion the panes just switch.
@@ -104,12 +142,8 @@ struct NowPlayingView: View {
 
     @ViewBuilder private var paneContent: some View {
         if pane == .lyrics {
+            // The lyrics fade out at their top and bottom edges themselves.
             LyricsView()
-                .mask(
-                    LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.06),
-                                           .init(color: .black, location: 0.9), .init(color: .clear, location: 1)],
-                                   startPoint: .top, endPoint: .bottom)
-                )
         } else {
             queuePane
         }
@@ -128,10 +162,12 @@ struct NowPlayingView: View {
 
     // MARK: Header: the cover and title morph between the big and the compact layout
 
-    @ViewBuilder private var header: some View {
+    @ViewBuilder private func header(side: CGFloat) -> some View {
         if pane == .art {
-            VStack(alignment: .leading, spacing: 18) {
-                bigCover
+            VStack(alignment: .leading, spacing: 16) {
+                // Centred when the height, not the width, sets its size.
+                bigCover(side: side)
+                    .frame(maxWidth: .infinity)
                 HStack(alignment: .top, spacing: 8) {
                     titleBlock
                     NowPlayingMoreButton(track: player.current)
@@ -162,13 +198,13 @@ struct NowPlayingView: View {
     /// (no jump); the outer frame keeps the slot's size, so the title below doesn't move.
     /// The glow is a view of its own behind the cover that stays where it is and fades with
     /// the layout, so the moving cover carries no large shadow to blur again every frame.
-    private var bigCover: some View {
-        let shown = artSide * coverScale(big: true)
+    private func bigCover(side: CGFloat) -> some View {
+        let shown = side * coverScale(big: true)
         return ZStack {
             coverGlow(side: shown)
             coverArt(shown: shown, corner: 14)
         }
-        .frame(width: artSide, height: artSide)
+        .frame(width: side, height: side)
         .animation(.spring(response: 0.45, dampingFraction: 0.75), value: player.wantsPlayback)
     }
 
@@ -310,29 +346,100 @@ struct NowPlayingView: View {
         }
     }
 
+    // MARK: Bottom row: the lyrics and queue toggles, with the rarely used options between
+
+    private var sleepActive: Bool { player.sleepDeadline != nil || player.sleepAtEnd }
+
     private var bottomBar: some View {
-        HStack {
+        HStack(spacing: 0) {
             paneButton("text.quote", .lyrics, label: "Lyrics")
-            Spacer()
-            SleepTimerMenu()
-            Spacer()
-            AirPlayButton().frame(width: 32, height: 32)
-                .accessibilityLabel("AirPlay")
-                .accessibilityHint("Chooses where the audio plays")
-            Spacer()
+            Spacer(minLength: 8)
+            HStack(spacing: 8) {
+                SleepTimerChip()
+                playbackOptionsMenu
+            }
+            Spacer(minLength: 8)
             paneButton("list.bullet", .queue, label: "Queue")
         }
         .font(.title3)
-        .padding(.horizontal, 40).padding(.bottom, 12)
+        .padding(.horizontal, 32)
+        .padding(.bottom, 8)
+        .animation(.easeInOut(duration: 0.2), value: sleepActive)
+        .opacity(controlsVisible ? 1 : 0)
+        .allowsHitTesting(controlsVisible)
+        .sheet(isPresented: $showRouteSheet) { routeSheet }
+    }
+
+    /// Where the audio plays and the sleep timer, behind one button: neither is used often.
+    private var playbackOptionsMenu: some View {
+        Menu {
+            Button { openRoutes() } label: {
+                Label("AirPlay & Bluetooth", systemImage: "airplayaudio")
+            }
+            Menu {
+                SleepTimerMenuItems()
+            } label: {
+                Label(sleepActive ? "Sleep Timer (On)" : "Sleep Timer", systemImage: sleepActive ? "moon.zzz.fill" : "moon.zzz")
+            }
+        } label: {
+            optionsGlyph
+        }
+        // The speaker list opens from here (on iPad, a popover pointing at the button).
+        .background(routeAnchor)
+        .accessibilityLabel("Playback options")
+        .accessibilityHint("AirPlay and the sleep timer")
+    }
+
+    private var optionsGlyph: some View {
+        Image(systemName: "ellipsis")
+            .font(.body.weight(.bold))
+            .foregroundColor(.white.opacity(0.8))
+            .frame(width: 44, height: 36)
+            .contentShape(Rectangle())
+    }
+
+    private var routeAnchor: some View {
+        AirPlayRouteAnchor(controller: routes)
+            .frame(width: 28, height: 28)
+            .opacity(0.02)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private var routeSheet: some View {
+        if #available(iOS 16.4, *) {
+            AirPlaySheet()
+                .presentationDetents([.height(260)])
+                .presentationBackground(.ultraThinMaterial)
+        } else {
+            AirPlaySheet()
+                .presentationDetents([.height(260)])
+        }
+    }
+
+    /// Opens the system's speaker list once the menu has gone (it can't open over the menu
+    /// while that is still closing), or the sheet with a picker when that list can't be had.
+    private func openRoutes() {
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            if !routes.present() { showRouteSheet = true }
+        }
     }
 
     private func paneButton(_ icon: String, _ target: NowPlayingPane, label: String) -> some View {
         let on = pane == target
         let traits: AccessibilityTraits = on ? [.isButton, .isSelected] : .isButton
-        return Button { select(on ? .art : target) } label: {
+        return Button {
+            Haptics.selection()
+            select(on ? .art : target)
+        } label: {
             Image(systemName: icon)
-                .foregroundColor(on ? .accentColor : .white.opacity(0.8))
-                .frame(width: 36, height: 36)
+                .foregroundColor(on ? .black : .white.opacity(0.85))
+                .frame(width: 44, height: 36)
+                .background(Capsule().fill(Color.white.opacity(on ? 0.9 : 0.12)))
+                // Only the toggle's own tint changes here on a pane switch: a short fade,
+                // not the morph's spring.
+                .animation(.easeInOut(duration: 0.2), value: on)
         }
         .buttonStyle(PressableStyle(scale: 0.88))
         .accessibilityLabel(label)
