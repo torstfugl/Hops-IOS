@@ -1,9 +1,8 @@
 import SwiftUI
 
-/// Now Playing's sleep timer: a moon that opens the choices (Off, 15 to 60 minutes, End of
-/// song), with the time left beside it while a timer runs. The countdown sits outside the
-/// menu's label, so its ticking never redraws the menu while it is open.
-struct SleepTimerMenu: View {
+/// The sleep timer's choices (Off, 15 to 60 minutes, End of song), for a menu: Now Playing's
+/// playback options submenu and the countdown chip's own menu.
+struct SleepTimerMenuItems: View {
     @EnvironmentObject var player: PlayerService
 
     private static let minuteChoices: [Int] = [15, 30, 45, 60]
@@ -11,38 +10,25 @@ struct SleepTimerMenu: View {
     private var active: Bool { player.sleepDeadline != nil || player.sleepAtEnd }
 
     var body: some View {
-        HStack(spacing: 2) {
-            Menu {
-                Button { player.cancelSleepTimer() } label: { choiceLabel("Off", selected: !active) }
-                ForEach(Self.minuteChoices, id: \.self) { minutes in
-                    Button { player.setSleepTimer(minutes: minutes) } label: { choiceLabel("\(minutes) minutes", selected: false) }
-                }
-                Button { player.setSleepAtEndOfSong() } label: { choiceLabel("End of song", selected: player.sleepAtEnd) }
-            } label: {
-                Image(systemName: active ? "moon.zzz.fill" : "moon.zzz")
-                    .foregroundColor(active ? .accentColor : .white.opacity(0.8))
-                    .frame(width: 36, height: 36)
-            }
-            .accessibilityLabel("Sleep timer")
-            .accessibilityValue(accessibilityValue)
-            remainingLabel
+        Button {
+            player.cancelSleepTimer()
+            Haptics.selection()
+        } label: {
+            choiceLabel("Off", selected: !active)
         }
-    }
-
-    @ViewBuilder private var remainingLabel: some View {
-        if let deadline = player.sleepDeadline {
-            TimelineView(.periodic(from: Date(), by: 1)) { context in
-                Text(formatTime(max(0, deadline.timeIntervalSince(context.date))))
-                    .font(.caption.weight(.semibold))
-                    .monospacedDigit()
-                    .foregroundColor(.accentColor)
+        ForEach(Self.minuteChoices, id: \.self) { minutes in
+            Button {
+                player.setSleepTimer(minutes: minutes)
+                Haptics.selection()
+            } label: {
+                choiceLabel("\(minutes) minutes", selected: false)
             }
-            .accessibilityHidden(true)
-        } else if player.sleepAtEnd {
-            Text("End of song")
-                .font(.caption.weight(.semibold))
-                .foregroundColor(.accentColor)
-                .accessibilityHidden(true)
+        }
+        Button {
+            player.setSleepAtEndOfSong()
+            Haptics.selection()
+        } label: {
+            choiceLabel("End of song", selected: player.sleepAtEnd)
         }
     }
 
@@ -53,8 +39,57 @@ struct SleepTimerMenu: View {
             Text(title)
         }
     }
+}
 
-    private var accessibilityValue: String {
+/// The time left on a running sleep timer, as a small chip that opens the timer's choices.
+/// It shows nothing while no timer runs. The countdown sits outside the menu's label, so its
+/// ticking never redraws the menu while it is open.
+struct SleepTimerChip: View {
+    @EnvironmentObject var player: PlayerService
+
+    private var active: Bool { player.sleepDeadline != nil || player.sleepAtEnd }
+
+    var body: some View {
+        if active {
+            HStack(spacing: 4) {
+                Menu {
+                    SleepTimerMenuItems()
+                } label: {
+                    Image(systemName: "moon.zzz.fill")
+                        .font(.footnote.weight(.semibold))
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Sleep timer")
+                .accessibilityValue(SleepTimerText.accessibilityValue(player))
+                remainingLabel
+            }
+            .foregroundColor(.accentColor)
+            .padding(.leading, 4)
+            .padding(.trailing, 10)
+            .background(Capsule().fill(Color.white.opacity(0.12)))
+            .transition(.opacity.combined(with: .scale(scale: 0.85)))
+        }
+    }
+
+    @ViewBuilder private var remainingLabel: some View {
+        if let deadline = player.sleepDeadline {
+            TimelineView(.periodic(from: Date(), by: 1)) { context in
+                Text(formatTime(max(0, deadline.timeIntervalSince(context.date))))
+                    .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+            }
+            .accessibilityHidden(true)
+        } else if player.sleepAtEnd {
+            Text("End of song")
+                .font(.caption.weight(.semibold))
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+enum SleepTimerText {
+    @MainActor static func accessibilityValue(_ player: PlayerService) -> String {
         if let deadline = player.sleepDeadline {
             let minutes = Int((max(0, deadline.timeIntervalSinceNow) / 60).rounded(.up))
             return "\(minutes) minutes left"

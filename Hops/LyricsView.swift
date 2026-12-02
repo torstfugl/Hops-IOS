@@ -5,7 +5,7 @@ import SwiftUI
 final class LyricsModel: ObservableObject {
     enum State {
         case loading
-        case found(Lyrics)
+        case found(PreparedLyrics)
         case none
     }
 
@@ -25,7 +25,7 @@ final class LyricsModel: ObservableObject {
 
     /// Shows what is already known about this song's lyrics; false when nothing is yet.
     func showKnown(_ id: String) -> Bool {
-        if let hit = Self.cache[id] { state = .found(hit); return true }
+        if let hit = Self.cache[id] { state = .found(PreparedLyrics(hit)); return true }
         if Self.missing.contains(id) { state = .none; return true }
         return false
     }
@@ -39,7 +39,7 @@ final class LyricsModel: ObservableObject {
             if let lyrics {
                 if Self.cache.count >= 50 { Self.cache.removeAll() }
                 Self.cache[track.id] = lyrics
-                state = .found(lyrics)
+                state = .found(PreparedLyrics(lyrics))
             } else {
                 Self.missing.insert(track.id)
                 state = .none
@@ -57,33 +57,44 @@ struct LyricsView: View {
     @StateObject private var model = LyricsModel()
 
     var body: some View {
-        Group {
-            switch model.state {
-            case .loading:
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            case .none:
-                VStack(spacing: 8) {
-                    Image(systemName: "text.quote").font(.largeTitle)
-                    Text("No lyrics for this song")
+        content
+            .animation(.easeInOut(duration: 0.25), value: stateKey)
+            .task(id: loadKey) {
+                guard let t = player.current else { return }
+                // Already loaded (a replay of the same song): no spinner while its length comes.
+                if await model.showKnown(t.id) { return }
+                // A song played from a card has no length until its stream is resolved; asking
+                // without one finds nothing on LRCLib and would remember the song as having none.
+                let length = t.duration ?? player.duration
+                guard length > 0 else {
+                    if lengthStalled { await model.giveUp() } else { await model.waitForDuration() }
+                    return
                 }
-                .foregroundColor(.white.opacity(0.6))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            case .found(let lyrics):
-                if lyrics.sync == .none { PlainLyricsView(lyrics: lyrics) } else { SyncedLyricsView(lyrics: lyrics) }
+                await model.load(t, duration: length)
+            }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch model.state {
+        case .loading:
+            LyricsLoadingView().transition(.opacity)
+        case .none:
+            NoLyricsView().transition(.opacity)
+        case .found(let prepared):
+            if prepared.lyrics.sync == .none {
+                PlainLyricsView(lyrics: prepared.lyrics).transition(.opacity)
+            } else {
+                SyncedLyricsView(prepared: prepared).transition(.opacity)
             }
         }
-        .task(id: loadKey) {
-            guard let t = player.current else { return }
-            // Already loaded (a replay of the same song): no spinner while its length comes.
-            if await model.showKnown(t.id) { return }
-            // A song played from a card has no length until its stream is resolved; asking
-            // without one finds nothing on LRCLib and would remember the song as having none.
-            let length = t.duration ?? player.duration
-            guard length > 0 else {
-                if lengthStalled { await model.giveUp() } else { await model.waitForDuration() }
-                return
-            }
-            await model.load(t, duration: length)
+    }
+
+    /// Which of the states shows, for the fade between them.
+    private var stateKey: Int {
+        switch model.state {
+        case .loading: return 0
+        case .none: return 1
+        case .found: return 2
         }
     }
 
@@ -100,167 +111,474 @@ struct LyricsView: View {
     }
 }
 
-private struct PlainLyricsView: View {
-    let lyrics: Lyrics
+// MARK: Look
 
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(Array(lyrics.lines.enumerated()), id: \.offset) { _, line in
-                    Text(line.text.isEmpty ? " " : line.text).font(.system(size: 22, weight: .semibold))
-                }
-                Credit(lyrics: lyrics)
-            }
-            .foregroundColor(.white.opacity(0.9))
-            .padding(.horizontal, 24).padding(.vertical, 20)
-            .frame(maxWidth: .infinity, alignment: .leading)
+/// Type sizes for the lyrics, from the width they have (the desktop's 3 rem, scaled to a
+/// phone) and the reader's text size.
+struct LyricMetrics: Equatable {
+    var size: CGFloat
+
+    /// Between one line and the next (the desktop's 2 rem of padding, a touch more).
+    var lineGap: CGFloat { (size * 0.72).rounded() }
+    /// Between the rows of one wrapped line.
+    var rowSpacing: CGFloat { (size * 0.1).rounded() }
+    /// Background vocals: a little under the desktop's three quarters of the line.
+    var backingSize: CGFloat { (size * 0.7).rounded() }
+    /// The glow on a word being sung (0.8 rem).
+    var glow: Double { Double(size) * 0.27 }
+
+    static func forWidth(_ width: CGFloat, typeScale: CGFloat) -> LyricMetrics {
+        let base = min(44, max(26, width * 0.092))
+        return LyricMetrics(size: min(60, (base * typeScale).rounded()))
+    }
+}
+
+/// How a line looks by its distance from the one being sung: lines coming up are dim,
+/// lines sung dimmer, both smaller and, further off, softly out of focus.
+enum LyricFalloff {
+    private static let upcoming: [Double] = [0.36, 0.3, 0.25, 0.21, 0.18, 0.16]
+    private static let past: [Double] = [0.3, 0.24, 0.2, 0.17, 0.15, 0.14]
+
+    /// `rel`: the line's place against the one being sung (0), clamped to -6...6.
+    static func opacity(_ rel: Int) -> Double {
+        if rel == 0 { return 1 }
+        let k = min(abs(rel), 6) - 1
+        return rel > 0 ? upcoming[k] : past[k]
+    }
+
+    static func scale(_ rel: Int, reduceMotion: Bool) -> CGFloat {
+        if rel == 0 || reduceMotion { return 1 }
+        return max(0.92, 0.96 - 0.008 * CGFloat(abs(rel)))
+    }
+
+    /// Only lines two or more away blur, and only a little: a soft focus, cheap to draw.
+    static func blur(_ rel: Int) -> CGFloat {
+        let d = abs(rel)
+        if d < 2 { return 0 }
+        return min(2, CGFloat(d - 1) * 0.6)
+    }
+}
+
+/// Fades the lyrics out at the top and bottom edges.
+private struct LyricsEdgeFade: ViewModifier {
+    func body(content: Content) -> some View {
+        content.mask {
+            LinearGradient(
+                stops: [
+                    Gradient.Stop(color: .clear, location: 0),
+                    Gradient.Stop(color: .black, location: 0.08),
+                    Gradient.Stop(color: .black, location: 0.84),
+                    Gradient.Stop(color: .clear, location: 1),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
         }
     }
 }
 
-private struct Credit: View {
-    let lyrics: Lyrics
+// MARK: States
+
+private struct LyricsLoadingView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pulse = false
+
+    private static let widths: [CGFloat] = [0.82, 0.62, 0.9, 0.52, 0.74]
+
     var body: some View {
-        Text("Lyrics: \(lyrics.credit ?? lyrics.source)")
-            .font(.caption).foregroundColor(.white.opacity(0.4)).padding(.top, 24)
+        GeometryReader { geo in
+            bars(width: max(0, geo.size.width - 56))
+                .padding(.horizontal, 28)
+                .padding(.top, geo.size.height * 0.28)
+        }
+        .opacity(pulse ? 0.5 : 1)
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { pulse = true }
+        }
+        .accessibilityElement()
+        .accessibilityLabel("Loading lyrics")
+    }
+
+    private func bars(width: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 24) {
+            ForEach(Self.widths.indices, id: \.self) { i in
+                Capsule()
+                    .fill(Color.white.opacity(i == 0 ? 0.2 : 0.1))
+                    .frame(width: width * Self.widths[i], height: 24)
+            }
+        }
     }
 }
 
-/// Time-synced lyrics: the line being sung is bright and big, word by word when the
-/// source times its words, and the view follows it.
-///
-/// The 30 fps timeline only runs while music plays. Paused, the view still redraws when the
-/// clock moves (a seek), so the highlighted line follows it. Each line redraws only when its
-/// own state changes; only the line being sung follows the time from frame to frame.
-private struct SyncedLyricsView: View {
+private struct NoLyricsView: View {
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "quote.bubble")
+                .font(.system(size: 34, weight: .semibold))
+                .foregroundColor(.white.opacity(0.45))
+            Text("No lyrics for this song")
+                .font(.title3.bold())
+                .foregroundColor(.white.opacity(0.85))
+            Text("Lyrics come from Unison, LRCLib and YouTube Music.")
+                .font(.footnote)
+                .foregroundColor(.white.opacity(0.5))
+        }
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct LyricsCredit: View {
     let lyrics: Lyrics
-    @EnvironmentObject var player: PlayerService
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body: some View {
+        Text("Lyrics: \(lyrics.credit ?? lyrics.source)")
+            .font(.footnote.weight(.medium))
+            .foregroundColor(.white.opacity(0.4))
+    }
+}
+
+// MARK: Unsynced
+
+private struct PlainLyricsView: View {
+    let lyrics: Lyrics
+    @ScaledMetric(relativeTo: .title2) private var size: CGFloat = 24
 
     var body: some View {
-        SyncedLyricsTimeline(lyrics: lyrics, clock: player.clock, player: player, reduceMotion: reduceMotion)
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: (size * 0.5).rounded()) {
+                Text("Not synced to the song")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundColor(.white.opacity(0.45))
+                ForEach(Array(lyrics.lines.enumerated()), id: \.offset) { _, line in
+                    lineText(line.text)
+                }
+                LyricsCredit(lyrics: lyrics).padding(.top, 20)
+            }
+            .padding(.horizontal, 28)
+            .padding(.top, 32)
+            .padding(.bottom, 80)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .modifier(LyricsEdgeFade())
+    }
+
+    private func lineText(_ text: String) -> some View {
+        Text(text.isEmpty ? " " : text)
+            .font(.system(size: size, weight: .bold))
+            .lineSpacing((size * 0.12).rounded())
+            .foregroundColor(.white.opacity(0.88))
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+// MARK: Synced
+
+/// Time-synced lyrics, drawn as on the desktop: big bold lines on the left, the one being
+/// sung bright and full size near the upper third, word by word when the source times its
+/// words, the others dimmer, smaller and softer the further they are from it.
+///
+/// The timeline only runs while music plays (60 fps for a word-by-word sweep, 30 for line
+/// timing). Paused, the view still redraws when the clock moves (a seek), so the highlighted
+/// line follows it. Each line redraws only when its own state changes; only the line being
+/// sung follows the time from frame to frame.
+private struct SyncedLyricsView: View {
+    let prepared: PreparedLyrics
+    @EnvironmentObject var player: PlayerService
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .title) private var typeScale: CGFloat = 1
+
+    var body: some View {
+        GeometryReader { geo in
+            SyncedLyricsTimeline(
+                prepared: prepared,
+                clock: player.clock,
+                player: player,
+                reduceMotion: reduceMotion,
+                metrics: LyricMetrics.forWidth(geo.size.width - 56, typeScale: typeScale),
+                viewport: geo.size.height
+            )
+        }
+        .modifier(LyricsEdgeFade())
     }
 }
 
 private struct SyncedLyricsTimeline: View {
-    let lyrics: Lyrics
+    let prepared: PreparedLyrics
     /// Watched so a seek while paused (no timeline ticks then) still moves the highlight.
     @ObservedObject var clock: PlaybackClock
     @ObservedObject var player: PlayerService
     let reduceMotion: Bool
+    let metrics: LyricMetrics
+    let viewport: CGFloat
 
-    private var follow: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.55) }
+    /// Where the line being sung settles: the upper third.
+    private static let anchor = UnitPoint(x: 0, y: 0.3)
+
+    private var lyrics: Lyrics { prepared.lyrics }
+
+    /// As on the desktop, the clock is shown a little ahead: 150 ms for word timing, 115 ms
+    /// for line timing, so the highlight lands with the voice rather than after it.
+    private var leadMs: Int { lyrics.sync == .word ? 150 : 115 }
+
+    private var frameInterval: Double { lyrics.sync == .word ? 1.0 / 60.0 : 1.0 / 30.0 }
+
+    private var follow: Animation? {
+        reduceMotion ? nil : Animation.spring(response: 0.6, dampingFraction: 0.86)
+    }
+
+    /// A long intro gets a row of dots before the first line, filling until it is sung.
+    private var hasLeadIn: Bool { (lyrics.lines.first?.start ?? 0) >= 4000 }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !player.isPlaying)) { _ in
-            let ms = Int(player.now() * 1000)
-            let active = lyrics.activeIndex(at: ms)
-            ScrollViewReader { proxy in
-                ScrollView(showsIndicators: false) {
-                    LazyVStack(alignment: .leading, spacing: 22) {
-                        Color.clear.frame(height: 40)
-                        ForEach(Array(lyrics.lines.enumerated()), id: \.offset) { i, line in
-                            LyricLineView(line: line, index: i, state: LyricLineState(index: i, active: active),
-                                          ms: (i == active && !line.parts.isEmpty) ? ms : 0, reduceMotion: reduceMotion)
-                                .equatable()
-                                .id(i)
-                                .onTapGesture { seek(to: line) }
-                                .accessibilityAddTraits(.isButton)
-                                .accessibilityHint("Plays from this line")
-                        }
-                        Credit(lyrics: lyrics)
-                        Color.clear.frame(height: 160)
-                    }
-                    .padding(.horizontal, 24)
-                }
-                .onChange(of: active) { new in
-                    guard let new else { return }
-                    withAnimation(follow) { proxy.scrollTo(new, anchor: UnitPoint(x: 0.5, y: 0.3)) }
-                }
-                // Opened mid-song: start at the line being sung, not at the top.
-                // (On the next turn of the run loop: before layout, iOS 16 often ignores it.)
-                .onAppear {
-                    guard let active else { return }
-                    DispatchQueue.main.async { proxy.scrollTo(active, anchor: UnitPoint(x: 0.5, y: 0.3)) }
-                }
+        TimelineView(.animation(minimumInterval: frameInterval, paused: !player.isPlaying)) { _ in
+            scroller(ms: Int(player.now() * 1000) + leadMs)
+        }
+    }
+
+    private func scroller(ms: Int) -> some View {
+        let active = lyrics.activeIndex(at: ms)
+        return ScrollViewReader { proxy in
+            ScrollView(showsIndicators: false) {
+                lineStack(ms: ms, active: active)
+            }
+            .onChange(of: active) { new in
+                let target = scrollTarget(new)
+                withAnimation(follow) { proxy.scrollTo(target, anchor: Self.anchor) }
+            }
+            // Opened mid-song: start at the line being sung, not at the top.
+            // (On the next turn of the run loop: before layout, iOS 16 often ignores it.)
+            .onAppear {
+                let target = scrollTarget(active)
+                DispatchQueue.main.async { proxy.scrollTo(target, anchor: Self.anchor) }
             }
         }
     }
 
+    private func scrollTarget(_ active: Int?) -> Int {
+        if let active { return active }
+        return hasLeadIn ? -1 : 0
+    }
+
+    private func lineStack(ms: Int, active: Int?) -> some View {
+        LazyVStack(alignment: .leading, spacing: metrics.lineGap) {
+            // Room above the first line, so it starts where the line being sung settles.
+            Color.clear.frame(height: max(0, viewport * 0.3 - metrics.lineGap))
+            if hasLeadIn {
+                leadIn(ms: ms, active: active)
+            }
+            ForEach(prepared.lines.indices, id: \.self) { i in
+                row(i, ms: ms, active: active)
+            }
+            LyricsCredit(lyrics: lyrics)
+            // Room below the last line, so it too can rise to the upper third.
+            Color.clear.frame(height: max(0, viewport * 0.6))
+        }
+        .padding(.horizontal, 28)
+    }
+
+    private func leadIn(ms: Int, active: Int?) -> some View {
+        let first = max(1, lyrics.lines.first?.start ?? 1)
+        let waiting = active == nil
+        let progress = waiting ? min(1, max(0, Double(ms) / Double(first))) : 1
+        let rel = waiting ? 0 : -min(6, (active ?? 0) + 1)
+        return LyricLeadInRow(progress: progress, seconds: waiting ? Double(ms) / 1000 : 0, rel: rel,
+                              metrics: metrics, reduceMotion: reduceMotion)
+            .equatable()
+            .id(-1)
+            .accessibilityHidden(true)
+    }
+
+    private func row(_ i: Int, ms: Int, active: Int?) -> some View {
+        let line = prepared.lines[i]
+        let rel = LyricLineView.relative(i, active: active)
+        // Only the line being sung follows the time, and only if something in it does.
+        let timed = rel == 0 && (!line.groups.isEmpty || !line.backing.isEmpty || line.isBreak)
+        return LyricLineView(line: line, index: i, rel: rel, ms: timed ? ms : 0,
+                             metrics: metrics, reduceMotion: reduceMotion)
+            .equatable()
+            .id(i)
+            .contentShape(Rectangle())
+            .onTapGesture { seek(to: line.line) }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint("Plays from this line")
+    }
+
     private func seek(to line: LyricLine) {
+        Haptics.selection()
         player.seek(to: Double(line.start) / 1000)
     }
 }
 
-/// Where a line stands against the one being sung.
-private enum LyricLineState: Equatable {
-    case past, active, future
-
-    init(index: Int, active: Int?) {
-        let a = active ?? -1
-        if index == a { self = .active } else if index < a { self = .past } else { self = .future }
-    }
-}
-
 /// One line. Equatable, so SwiftUI skips redrawing it while nothing it shows has changed:
-/// its text, its state and, for the line being sung only, the time.
+/// its text, its place against the line being sung, the type size and, for the line being
+/// sung only, the time.
 private struct LyricLineView: View, Equatable {
-    let line: LyricLine
+    let line: PreparedLyricLine
     let index: Int
-    let state: LyricLineState
+    /// Against the line being sung: 0 for it, negative above, positive below (-6...6).
+    let rel: Int
     /// The time in ms; 0 for every line but the one being sung.
     let ms: Int
+    let metrics: LyricMetrics
     let reduceMotion: Bool
 
     nonisolated static func == (a: LyricLineView, b: LyricLineView) -> Bool {
-        a.index == b.index && a.state == b.state && a.ms == b.ms && a.reduceMotion == b.reduceMotion
-            && a.line.start == b.line.start && a.line.text == b.line.text && a.line.parts.count == b.line.parts.count
+        guard a.index == b.index, a.rel == b.rel, a.ms == b.ms else { return false }
+        guard a.reduceMotion == b.reduceMotion, a.metrics == b.metrics else { return false }
+        guard a.line.line.start == b.line.line.start, a.line.line.text == b.line.line.text else { return false }
+        return a.line.groups.count == b.line.groups.count && a.line.backing.count == b.line.backing.count
     }
 
-    private var isActive: Bool { state == .active }
-    private var isPast: Bool { state == .past }
-    private var scale: CGFloat { isActive || reduceMotion ? 1 : 0.94 }
-    private var scaleAnimation: Animation? { reduceMotion ? nil : .easeOut(duration: 0.35) }
+    static func relative(_ index: Int, active: Int?) -> Int {
+        let a = active ?? -1
+        return max(-6, min(6, index - a))
+    }
+
+    private var isActive: Bool { rel == 0 }
+
+    private var lineAnimation: Animation {
+        reduceMotion ? Animation.easeInOut(duration: 0.2) : Animation.spring(response: 0.45, dampingFraction: 0.86)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if line.text.isEmpty && line.parts.isEmpty {
-                Text("♪").font(.system(size: 28, weight: .bold)).foregroundColor(.white.opacity(isActive ? 0.9 : 0.3))
-                    .accessibilityLabel("Instrumental")
-            } else {
-                main
-                if line.parts.contains(where: { $0.bg }) { bgRow }
+        VStack(alignment: .leading, spacing: metrics.rowSpacing + 2) {
+            mainRow
+            if !line.backing.isEmpty {
+                wordFlow(line.backing, size: metrics.backingSize, weight: .semibold, strength: 0.78)
             }
         }
-        .scaleEffect(scale, anchor: .leading)
-        .animation(scaleAnimation, value: isActive)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .opacity(LyricFalloff.opacity(rel))
+        .scaleEffect(LyricFalloff.scale(rel, reduceMotion: reduceMotion), anchor: .leading)
+        .blur(radius: LyricFalloff.blur(rel))
+        .animation(lineAnimation, value: rel)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(line.isBreak ? "Instrumental" : line.line.text)
     }
 
-    private var main: some View {
-        Group {
-            let words = line.parts.filter { !$0.bg }
-            if isActive, !words.isEmpty {
-                words.reduce(Text("")) { $0 + Text($1.text).foregroundColor(.white.opacity(opacity(for: $1))) }
-            } else {
-                Text(line.text).foregroundColor(.white.opacity(isActive ? 1 : isPast ? 0.4 : 0.3))
+    @ViewBuilder private var mainRow: some View {
+        if line.isBreak {
+            LyricBreakDots(progress: breakProgress, seconds: Double(ms) / 1000, active: isActive,
+                           metrics: metrics, reduceMotion: reduceMotion)
+        } else if !line.groups.isEmpty {
+            wordFlow(line.groups, size: metrics.size, weight: .bold, strength: 1)
+        } else if !line.line.text.isEmpty {
+            Text(line.line.text)
+                .font(.system(size: metrics.size, weight: .bold))
+                .lineSpacing(metrics.rowSpacing)
+                .foregroundColor(.white)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// How far through an instrumental break the song is.
+    private var breakProgress: Double {
+        if rel < 0 { return 1 }
+        guard isActive, line.line.dur > 0 else { return 0 }
+        return min(1, max(0, Double(ms - line.line.start) / Double(line.line.dur)))
+    }
+
+    private func wordFlow(_ groups: [LyricWordGroup], size: CGFloat, weight: Font.Weight, strength: Double) -> some View {
+        let font = Font.system(size: size, weight: weight)
+        let spacing = size * 0.26
+        return LyricFlowLayout(spacing: spacing, rowSpacing: metrics.rowSpacing) {
+            ForEach(groups.indices, id: \.self) { g in
+                groupView(groups[g], font: font, strength: strength)
             }
         }
-        .font(.system(size: 30, weight: .bold))
-        .fixedSize(horizontal: false, vertical: true)
     }
 
-    private var bgRow: some View {
-        let words = line.parts.filter { $0.bg }
-        return words.reduce(Text("")) { $0 + Text($1.text).foregroundColor(.white.opacity(isActive ? opacity(for: $1) * 0.8 : 0.25)) }
-            .font(.system(size: 20, weight: .semibold))
+    private func groupView(_ group: LyricWordGroup, font: Font, strength: Double) -> some View {
+        HStack(spacing: 0) {
+            ForEach(group.tokens.indices, id: \.self) { t in
+                tokenView(group.tokens[t], font: font, strength: strength)
+            }
+        }
     }
 
-    /// A word fades in as it's sung: dim before, bright after, in between along its length.
-    private func opacity(for part: LyricPart) -> Double {
-        let dim = 0.38
-        if ms >= part.start + max(part.dur, 1) { return 1 }
-        if ms <= part.start { return dim }
-        return dim + (1 - dim) * Double(ms - part.start) / Double(max(part.dur, 1))
+    /// The line being sung: unsung words dim, sung ones lit by the sweep. Any other line:
+    /// all of it in one colour, its dimming done by the line's opacity.
+    private func tokenView(_ token: LyricToken, font: Font, strength: Double) -> some View {
+        let sweep: LyricSweep
+        if isActive {
+            sweep = LyricSweep.at(ms, token: token, glowRadius: metrics.glow)
+        } else {
+            sweep = rel < 0 ? LyricSweep.lit : LyricSweep.unlit
+        }
+        return KaraokeToken(
+            text: token.text,
+            font: font,
+            base: (isActive ? 0.35 : 1) * strength,
+            litOpacity: isActive ? strength : 0,
+            sweep: sweep
+        )
+    }
+}
+
+/// An instrumental break: three dots that fill one by one as it runs and breathe while
+/// it lasts, shrinking away just before the singing comes back.
+private struct LyricBreakDots: View {
+    let progress: Double
+    let seconds: Double
+    let active: Bool
+    let metrics: LyricMetrics
+    let reduceMotion: Bool
+
+    private var dot: CGFloat { (metrics.size * 0.32).rounded() }
+
+    var body: some View {
+        HStack(spacing: (metrics.size * 0.26).rounded()) {
+            ForEach(0..<3, id: \.self) { k in
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: dot, height: dot)
+                    .opacity(dotOpacity(k))
+            }
+        }
+        .scaleEffect(breath, anchor: .leading)
+        .frame(height: metrics.size * 1.2, alignment: .leading)
+    }
+
+    private func dotOpacity(_ k: Int) -> Double {
+        guard active else { return 1 }
+        let p = min(1, max(0, progress * 3 - Double(k)))
+        return 0.3 + 0.7 * p
+    }
+
+    private var breath: CGFloat {
+        guard active, !reduceMotion else { return 1 }
+        var s = 1 + 0.06 * sin(seconds * 2 * Double.pi / 2.4)
+        if progress > 0.9 { s *= 1 - (progress - 0.9) * 2.5 }
+        return CGFloat(max(0.6, s))
+    }
+}
+
+/// The dots before the first line of a song with a long intro.
+private struct LyricLeadInRow: View, Equatable {
+    let progress: Double
+    /// The time in s while the intro runs; 0 after.
+    let seconds: Double
+    let rel: Int
+    let metrics: LyricMetrics
+    let reduceMotion: Bool
+
+    nonisolated static func == (a: LyricLeadInRow, b: LyricLeadInRow) -> Bool {
+        a.progress == b.progress && a.seconds == b.seconds && a.rel == b.rel
+            && a.metrics == b.metrics && a.reduceMotion == b.reduceMotion
+    }
+
+    var body: some View {
+        LyricBreakDots(progress: progress, seconds: seconds, active: rel == 0, metrics: metrics, reduceMotion: reduceMotion)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .opacity(LyricFalloff.opacity(rel))
+            .scaleEffect(LyricFalloff.scale(rel, reduceMotion: reduceMotion), anchor: .leading)
+            .animation(rowAnimation, value: rel)
+    }
+
+    private var rowAnimation: Animation {
+        reduceMotion ? Animation.easeInOut(duration: 0.2) : Animation.spring(response: 0.45, dampingFraction: 0.86)
     }
 }
