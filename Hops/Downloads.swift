@@ -686,7 +686,7 @@ private enum DownloadJob {
                 if reresolved {
                     // A fresh URL refused too. Past the first chunk that is YouTube wanting a
                     // PO token for this client's file URLs (some networks): HLS gets through.
-                    guard offset > 0 else { throw error }
+                    guard offset > 0 || manifest != nil else { throw error }
                     downloadLog.info("Stream for \(id, privacy: .public) refused again at byte \(Int(offset)); switching to HLS")
                     return .refused(manifest: manifest)
                 }
