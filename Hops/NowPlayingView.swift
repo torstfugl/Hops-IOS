@@ -409,11 +409,11 @@ struct NowPlayingView: View {
     @ViewBuilder private var routeSheet: some View {
         if #available(iOS 16.4, *) {
             AirPlaySheet()
-                .presentationDetents([.height(260)])
+                .presentationDetents([.height(260), .medium])
                 .presentationBackground(.ultraThinMaterial)
         } else {
             AirPlaySheet()
-                .presentationDetents([.height(260)])
+                .presentationDetents([.height(260), .medium])
         }
     }
 

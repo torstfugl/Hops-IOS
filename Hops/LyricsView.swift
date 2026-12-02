@@ -154,8 +154,10 @@ enum LyricFalloff {
     /// Only lines two or more away blur, and only a little: a soft focus, cheap to draw.
     static func blur(_ rel: Int) -> CGFloat {
         let d = abs(rel)
-        if d < 2 { return 0 }
-        return min(2, CGFloat(d - 1) * 0.6)
+        // Only lines two or three away: the rest are too dim to show it, and every blurred row
+        // under the edge fade is redrawn each frame.
+        if d < 2 || d > 3 { return 0 }
+        return CGFloat(d - 1) * 0.6
     }
 }
 
@@ -307,6 +309,8 @@ private struct SyncedLyricsView: View {
 
 private struct SyncedLyricsTimeline: View {
     let prepared: PreparedLyrics
+    /// When the reader last dragged the lyrics: auto-scroll waits a few seconds after it.
+    @State private var draggedAt = Date.distantPast
     /// Watched so a seek while paused (no timeline ticks then) still moves the highlight.
     @ObservedObject var clock: PlaybackClock
     @ObservedObject var player: PlayerService
@@ -343,8 +347,11 @@ private struct SyncedLyricsTimeline: View {
         return ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
                 lineStack(ms: ms, active: active)
+                    .simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { _ in draggedAt = Date() })
             }
             .onChange(of: active) { new in
+                // Hands off while the reader drags; the next line change after 3 s re-centres.
+                guard Date().timeIntervalSince(draggedAt) > 3 else { return }
                 let target = scrollTarget(new)
                 withAnimation(follow) { proxy.scrollTo(target, anchor: Self.anchor) }
             }
