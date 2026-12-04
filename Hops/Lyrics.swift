@@ -95,8 +95,13 @@ enum LyricsParse {
         return lines
     }
 
+    /// One line per line of text; blank lines (verse breaks) kept, except at either end.
     static func plain(_ text: String) -> [LyricLine] {
-        text.components(separatedBy: "\n").map { LyricLine(start: 0, dur: 0, text: $0.trimmingCharacters(in: .whitespaces)) }
+        let unified = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        var rows = unified.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        while let first = rows.first, first.isEmpty { rows.removeFirst() }
+        while let last = rows.last, last.isEmpty { rows.removeLast() }
+        return rows.map { LyricLine(start: 0, dur: 0, text: $0) }
     }
 
     /// TTML time: "1:23.456", "00:01:23.456", "83.456s" or "83.456".
@@ -219,64 +224,196 @@ private final class TTMLParser: NSObject, XMLParserDelegate {
 
 // MARK: Fetching
 
+/// What every source answered for a song.
+struct LyricsSearch {
+    /// The best lyrics found, nil when none.
+    var best: Lyrics?
+    /// A source couldn't be asked (offline, a timeout, a server error, cancelled): "none"
+    /// isn't sure, and the song mustn't be remembered as having none.
+    var failed: Bool
+    /// One per source: what it answered (counts and statuses only), for the playback log.
+    var notes: [String]
+    /// Seconds the search took.
+    var elapsed: Double
+}
+
+/// One source's answer.
+struct LyricsProviderResult {
+    var name: String
+    var found: [Lyrics]
+    /// It couldn't be asked, or not completely: its "none" isn't sure.
+    var failed: Bool
+    var note: String
+}
+
+private enum LyricsOutcome {
+    case provider(LyricsProviderResult)
+    case deadline
+}
+
+/// A source's HTTP answer that is neither the lyrics nor a clean "not found".
+struct LyricsHTTPError: Error {
+    var status: Int
+}
+
 enum LyricsService {
     private static let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
-        // Fail rather than wait when offline: the lyrics view shows none and asks again later.
-        c.timeoutIntervalForRequest = 12
-        c.timeoutIntervalForResource = 30
+        // Fail rather than wait long when offline: the search goes on with the other sources.
+        c.timeoutIntervalForRequest = 8
+        c.timeoutIntervalForResource = 20
         return URLSession(configuration: c)
     }()
 
+    /// LRCLib asks clients to say who they are.
+    private static let userAgent = "Hops-iOS (personal port of ytm-rs; https://github.com/torstfugl/hops)"
+
+    /// How long into a search the slower sources stop being waited for once anything has been
+    /// found (while nothing has, each source runs on to its own request timeouts).
+    private static let softDeadline: UInt64 = 9_000_000_000
+
+    private static let providerCount = 3
+
     /// The best lyrics found for a song, nil when no source has any. Throws when none were
-    /// found but a source couldn't be asked (offline, a timeout, a server error), so that the
-    /// song isn't remembered as having none.
+    /// found but a source couldn't be asked, so that the song isn't remembered as having none.
     static func fetch(_ track: Track, duration: Double) async throws -> Lyrics? {
-        let secs = Int(duration.rounded())
-        async let unison = fetchUnison(track, seconds: secs)
-        async let lrclib = fetchLRCLib(track, seconds: secs)
-        var found = [Lyrics]()
-        var failure: Error?
-        do { if let u = try await unison { found.append(u) } } catch { failure = error }
-        do { if let l = try await lrclib { found.append(contentsOf: l) } } catch { failure = error }
-        if found.isEmpty {
-            do {
-                if let text = try await YTMClient.shared.youtubeLyrics(track.id) {
-                    let lines = LyricsParse.plain(text)
-                    found.append(Lyrics(lines: lines, sync: .none, source: "YouTube Music", credit: nil, rank: 5))
-                }
-            } catch {
-                failure = error
-            }
-        }
-        if let best = found.min(by: { $0.rank < $1.rank }) { return best }
-        if let failure { throw failure }
+        let result = await search(track, durations: [track.duration ?? 0, duration])
+        if let best = result.best { return best }
+        if result.failed { throw PlaybackError.network("A lyrics source couldn't be reached.") }
         return nil
     }
 
-    /// A source's answer: nil for "not found" (404), the body for 200, and an error for
-    /// anything else, which is a failure to ask rather than a song without lyrics.
-    private static func body(_ req: URLRequest) async throws -> Data? {
-        let (data, resp) = try await session.data(for: req)
-        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        if status == 404 { return nil }
-        guard status == 200 else { throw PlaybackError.network("Lyrics source answered HTTP \(status).") }
-        return data
+    /// Asks Unison, LRCLib and YouTube Music together and takes the best answer: word-timed
+    /// over line-synced over plain (`Lyrics.rank`). Unison's synced lyrics end the search at
+    /// once; otherwise every source is waited for, but no longer than `softDeadline` into the
+    /// search once anything has been found.
+    /// `durations`: the lengths the song might have, the most trusted first (the list's, the
+    /// player's); zeros are left out.
+    static func search(_ track: Track, durations: [Double]) async -> LyricsSearch {
+        let started = Date()
+        let q = LyricsQuery(track, durations: durations)
+        let collected: [LyricsProviderResult] = await withTaskGroup(of: LyricsOutcome.self, returning: [LyricsProviderResult].self) { group in
+            group.addTask {
+                let r = await LyricsService.fetchUnison(q)
+                return LyricsOutcome.provider(r)
+            }
+            group.addTask {
+                let r = await LyricsService.fetchLRCLib(q)
+                return LyricsOutcome.provider(r)
+            }
+            group.addTask {
+                let r = await LyricsService.fetchYouTube(q)
+                return LyricsOutcome.provider(r)
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: LyricsService.softDeadline)
+                return LyricsOutcome.deadline
+            }
+            var results = [LyricsProviderResult]()
+            var pastDeadline = false
+            while let outcome = await group.next() {
+                switch outcome {
+                case .deadline:
+                    pastDeadline = true
+                case .provider(let r):
+                    results.append(r)
+                }
+                if results.count == LyricsService.providerCount { break }
+                let best = LyricsService.bestOf(results)
+                if let b = best, b.rank <= 1 { break }
+                if pastDeadline, best != nil { break }
+            }
+            // The deadline's sleep and any source still asking stop here.
+            group.cancelAll()
+            return results
+        }
+        var notes = collected.map { "\($0.name): \($0.note)" }
+        for name in ["Unison", "LRCLib", "YouTube"] where !collected.contains(where: { $0.name == name }) {
+            notes.append("\(name): not waited for")
+        }
+        let best = bestOf(collected)
+        let failed = collected.count < providerCount || collected.contains { $0.failed }
+        return LyricsSearch(best: best, failed: failed, notes: notes, elapsed: Date().timeIntervalSince(started))
     }
 
-    private static func fetchUnison(_ t: Track, seconds: Int) async throws -> Lyrics? {
+    private static func bestOf(_ results: [LyricsProviderResult]) -> Lyrics? {
+        var best: Lyrics?
+        for r in results {
+            for l in r.found {
+                if let b = best {
+                    if l.rank < b.rank { best = l }
+                } else {
+                    best = l
+                }
+            }
+        }
+        return best
+    }
+
+    /// A GET's status and body; throws only when the request couldn't be made.
+    private static func get(_ url: URL) async throws -> (Int, Data) {
+        var req = URLRequest(url: url)
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        let (data, resp) = try await session.data(for: req)
+        return ((resp as? HTTPURLResponse)?.statusCode ?? 0, data)
+    }
+
+    /// URLComponents leaves "+" as it is in query values, which servers read as a space.
+    private static func plusEncoded(_ query: String?) -> String? {
+        query?.replacingOccurrences(of: "+", with: "%2B")
+    }
+
+    /// A short, secret-free description of a failure for the log.
+    private static func describe(_ error: Error) -> String {
+        if let e = error as? LyricsHTTPError { return "HTTP \(e.status)" }
+        if let e = error as? URLError {
+            if e.code == .cancelled { return "cancelled" }
+            if e.code == .timedOut { return "timed out" }
+            return "error \(e.code.rawValue)"
+        }
+        if error is CancellationError { return "cancelled" }
+        return "error"
+    }
+
+    // MARK: Unison
+
+    /// Unison, asked as the desktop asks it: the video id and the names as YouTube shows them.
+    private static func fetchUnison(_ q: LyricsQuery) async -> LyricsProviderResult {
+        let name = "Unison"
         var c = URLComponents(string: "https://unison.betterlyrics.org/lyrics")!
         var items = [
-            URLQueryItem(name: "v", value: t.id),
-            URLQueryItem(name: "song", value: t.title),
-            URLQueryItem(name: "artist", value: t.artist),
-            URLQueryItem(name: "duration", value: String(seconds)),
+            URLQueryItem(name: "v", value: q.videoId),
+            URLQueryItem(name: "song", value: q.title),
+            URLQueryItem(name: "artist", value: q.artist),
         ]
-        if let a = t.album { items.append(URLQueryItem(name: "album", value: a)) }
+        if q.primarySeconds > 0 { items.append(URLQueryItem(name: "duration", value: String(q.primarySeconds))) }
+        if let a = q.album { items.append(URLQueryItem(name: "album", value: a)) }
         c.queryItems = items
-        guard let url = c.url, let data = try await body(URLRequest(url: url)),
-              let json = JSON(data: data) else { return nil }
-        let d = json["data"]
+        c.percentEncodedQuery = plusEncoded(c.percentEncodedQuery)
+        guard let url = c.url else {
+            return LyricsProviderResult(name: name, found: [], failed: false, note: "no query")
+        }
+        do {
+            let (status, data) = try await get(url)
+            if status == 404 {
+                return LyricsProviderResult(name: name, found: [], failed: false, note: "404")
+            }
+            guard status == 200 else {
+                return LyricsProviderResult(name: name, found: [], failed: true, note: "HTTP \(status)")
+            }
+            guard let json = JSON(data: data) else {
+                return LyricsProviderResult(name: name, found: [], failed: true, note: "200, unreadable")
+            }
+            guard let lyrics = unisonLyrics(json["data"], seconds: q.primarySeconds) else {
+                return LyricsProviderResult(name: name, found: [], failed: false, note: "200, none usable")
+            }
+            return LyricsProviderResult(name: name, found: [lyrics], failed: false, note: "\(syncName(lyrics.sync)) \(lyrics.lines.count) lines")
+        } catch {
+            return LyricsProviderResult(name: name, found: [], failed: true, note: describe(error))
+        }
+    }
+
+    private static func unisonLyrics(_ d: JSON, seconds: Int) -> Lyrics? {
         guard let format = d["format"].string, let text = d["lyrics"].string else { return nil }
         let songMs = seconds * 1000
         var credit = "Unison"
@@ -289,7 +426,7 @@ enum LyricsService {
         case "lrc":
             let lines = LyricsParse.lrc(text, songMs: songMs)
             guard !lines.isEmpty else { return nil }
-            let word = lines.contains { !$0.parts.isEmpty }
+            let word = d["syncType"].string == "richsync" || lines.contains { !$0.parts.isEmpty }
             return Lyrics(lines: lines, sync: word ? .word : .line, source: "Unison", credit: credit, rank: word ? 0 : 1)
         case "plain":
             let lines = LyricsParse.plain(text)
@@ -299,51 +436,157 @@ enum LyricsService {
         }
     }
 
-    private static func fetchLRCLib(_ t: Track, seconds: Int) async throws -> [Lyrics]? {
-        let title = bareTitle(t.title, artist: t.artist)
-        let artist = mainArtist(t.artist)
-        guard !title.isEmpty, !artist.isEmpty, seconds > 0 else { return nil }
-        var c = URLComponents(string: "https://lrclib.net/api/search")!
-        c.queryItems = [URLQueryItem(name: "track_name", value: title), URLQueryItem(name: "artist_name", value: artist)]
-        guard let url = c.url else { return nil }
-        var req = URLRequest(url: url)
-        req.setValue("Hops-iOS (personal port of ytm-rs)", forHTTPHeaderField: "User-Agent")
-        guard let data = try await body(req), let hits = JSON(data: data)?.array else { return nil }
-        func off(_ h: JSON) -> Int { Int(abs((h["duration"].double ?? 1e9) - Double(seconds)) * 1000) }
-        func text(_ h: JSON, _ k: String) -> String? {
-            h[k].string.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+    private static func syncName(_ s: LyricsSync) -> String {
+        switch s {
+        case .word: return "word"
+        case .line: return "line"
+        case .none: return "plain"
         }
-        let candidates = hits.filter { $0["instrumental"].bool != true && off($0) <= 3000 }
-        guard let best = candidates.min(by: { a, b in
-            let ka = (text(a, "syncedLyrics") == nil, off(a)), kb = (text(b, "syncedLyrics") == nil, off(b))
-            return ka.0 != kb.0 ? !ka.0 : ka.1 < kb.1
-        }) else { return nil }
+    }
+
+    // MARK: LRCLib
+
+    private struct LRCLibAttempt {
+        /// For the log: "t+a", "q", "split", "t", "get".
+        var label: String
+        /// "search" or "get".
+        var endpoint: String
+        var items: [URLQueryItem]
+    }
+
+    /// The asks, broadest last: title and first artist; title and artist as free text; a
+    /// channel upload's "Artist - Title" read the other way; the title alone (matched to the
+    /// artist here); and LRCLib's exact lookup by length.
+    private static func lrclibAttempts(_ q: LyricsQuery) -> [LRCLibAttempt] {
+        var out = [LRCLibAttempt]()
+        let main = q.mainArtist
+        if !main.isEmpty {
+            out.append(LRCLibAttempt(label: "t+a", endpoint: "search", items: [
+                URLQueryItem(name: "track_name", value: q.core),
+                URLQueryItem(name: "artist_name", value: main),
+            ]))
+        }
+        let free = q.fullArtist.isEmpty ? q.core : "\(q.core) \(q.fullArtist)"
+        out.append(LRCLibAttempt(label: "q", endpoint: "search", items: [URLQueryItem(name: "q", value: free)]))
+        if let s = q.split, let artist = s.artists.first {
+            out.append(LRCLibAttempt(label: "split", endpoint: "search", items: [
+                URLQueryItem(name: "track_name", value: s.title),
+                URLQueryItem(name: "artist_name", value: artist),
+            ]))
+        }
+        out.append(LRCLibAttempt(label: "t", endpoint: "search", items: [URLQueryItem(name: "track_name", value: q.core)]))
+        if !main.isEmpty, q.primarySeconds > 0 {
+            var items = [
+                URLQueryItem(name: "track_name", value: q.core),
+                URLQueryItem(name: "artist_name", value: main),
+                URLQueryItem(name: "duration", value: String(q.primarySeconds)),
+            ]
+            if let a = q.album { items.append(URLQueryItem(name: "album_name", value: LyricsNames.core(a))) }
+            out.append(LRCLibAttempt(label: "get", endpoint: "get", items: items))
+        }
+        return out
+    }
+
+    /// An attempt's records: none for a clean "not found"; throws when LRCLib couldn't be asked.
+    private static func run(_ a: LRCLibAttempt) async throws -> [LRCLibHit] {
+        var c = URLComponents(string: "https://lrclib.net/api/\(a.endpoint)")!
+        c.queryItems = a.items
+        c.percentEncodedQuery = plusEncoded(c.percentEncodedQuery)
+        guard let url = c.url else { return [] }
+        let (status, data) = try await get(url)
+        if a.endpoint == "get" {
+            // 404: no such record; 400: LRCLib won't look it up by these (not a failure).
+            if status == 404 || status == 400 { return [] }
+            guard status == 200 else { throw LyricsHTTPError(status: status) }
+            guard let json = JSON(data: data) else { throw LyricsHTTPError(status: status) }
+            if let hit = LRCLibHit(json) { return [hit] }
+            return []
+        }
+        guard status == 200 else { throw LyricsHTTPError(status: status) }
+        guard let json = JSON(data: data) else { throw LyricsHTTPError(status: status) }
+        return json.array.compactMap { LRCLibHit($0) }
+    }
+
+    /// LRCLib's best record for the song, asked in up to five ways until one gives synced
+    /// lyrics of the song's length. Records are matched by name (title and artist similarity)
+    /// and then by length: within 3 s (8 s at most) for synced lyrics, any length for plain.
+    private static func fetchLRCLib(_ q: LyricsQuery) async -> LyricsProviderResult {
+        let name = "LRCLib"
+        guard !q.core.isEmpty else {
+            return LyricsProviderResult(name: name, found: [], failed: false, note: "no title")
+        }
+        var hits = [LRCLibHit]()
+        var seen = Set<String>()
+        var notes = [String]()
+        var failed = false
+        var pick: LRCLibPick?
+        let started = Date()
+        for attempt in lrclibAttempts(q) {
+            if Task.isCancelled {
+                failed = true
+                notes.append("cancelled")
+                break
+            }
+            // A slow LRCLib doesn't keep the lyrics loading for long: what is found so far.
+            if Date().timeIntervalSince(started) > 15 {
+                failed = true
+                notes.append("out of time")
+                break
+            }
+            do {
+                let got = try await run(attempt)
+                for h in got where !seen.contains(h.key) {
+                    seen.insert(h.key)
+                    hits.append(h)
+                }
+                pick = LRCLibPick.choose(hits, for: q)
+                notes.append("\(attempt.label) \(got.count)")
+                if let p = pick, p.closeness == 0, p.hit.synced != nil { break }
+            } catch {
+                failed = true
+                notes.append("\(attempt.label) \(describe(error))")
+            }
+        }
+        let tried = notes.joined(separator: ", ")
+        guard let p = pick else {
+            return LyricsProviderResult(name: name, found: [], failed: failed, note: "\(tried) → none of \(hits.count) matched")
+        }
+        let songMs = Int(((p.hit.duration ?? Double(q.primarySeconds)) * 1000).rounded())
         var out = [Lyrics]()
-        if let s = text(best, "syncedLyrics") {
-            let lines = LyricsParse.lrc(s, songMs: seconds * 1000)
+        if p.usesSynced, let s = p.hit.synced {
+            let lines = LyricsParse.lrc(s, songMs: songMs)
             if !lines.isEmpty { out.append(Lyrics(lines: lines, sync: .line, source: "LRCLib", credit: "LRCLib", rank: 2)) }
         }
-        if let p = text(best, "plainLyrics") {
-            out.append(Lyrics(lines: LyricsParse.plain(p), sync: .none, source: "LRCLib", credit: "LRCLib", rank: 4))
+        if let plain = p.hit.plain {
+            let lines = LyricsParse.plain(plain)
+            if !lines.isEmpty { out.append(Lyrics(lines: lines, sync: .none, source: "LRCLib", credit: "LRCLib", rank: 4)) }
+        } else if let s = p.hit.synced {
+            // Only synced lyrics, of another cut of the song: their words, without the times.
+            let lines = LyricsParse.lrc(s, songMs: songMs).map { LyricLine(start: 0, dur: 0, text: $0.text) }
+            if !lines.isEmpty { out.append(Lyrics(lines: lines, sync: .none, source: "LRCLib", credit: "LRCLib", rank: 4)) }
         }
-        return out.isEmpty ? nil : out
+        let delta = p.offset.map { "Δ\(Int($0.rounded()))s" } ?? "Δ?"
+        let kind = p.usesSynced ? "synced" : "plain only"
+        return LyricsProviderResult(name: name, found: out, failed: out.isEmpty && failed, note: "\(tried) → \(kind) \(delta)")
     }
 
-    /// The title without what marks a version: "(feat. X)", "(Official Video)", "- Remastered".
-    static func bareTitle(_ title: String, artist: String) -> String {
-        var t = title
-        let marks = "feat|ft\\.|official|video|audio|lyric|remaster|version|visuali[sz]er|explicit"
-        t = t.replacingOccurrences(of: "\\s*[\\(\\[][^\\)\\]]*(\(marks))[^\\)\\]]*[\\)\\]]", with: "", options: [.regularExpression, .caseInsensitive])
-        t = t.replacingOccurrences(of: "\\s+-\\s+.*(remaster|version|edit|mix|live).*$", with: "", options: [.regularExpression, .caseInsensitive])
-        let main = mainArtist(artist)
-        if !main.isEmpty, t.lowercased().hasPrefix(main.lowercased() + " - ") { t = String(t.dropFirst(main.count + 3)) }
-        return t.trimmingCharacters(in: .whitespaces)
-    }
+    // MARK: YouTube Music
 
-    static func mainArtist(_ artist: String) -> String {
-        for sep in [", ", " & ", " feat", " x "] {
-            if let r = artist.range(of: sep, options: .caseInsensitive) { return String(artist[..<r.lowerBound]) }
+    private static func fetchYouTube(_ q: LyricsQuery) async -> LyricsProviderResult {
+        let name = "YouTube"
+        do {
+            let answer = try await YTMClient.shared.youtubeLyricsAnswer(q.videoId)
+            guard let text = answer.text else {
+                return LyricsProviderResult(name: name, found: [], failed: false, note: answer.how)
+            }
+            let lines = LyricsParse.plain(text)
+            guard !lines.isEmpty else {
+                return LyricsProviderResult(name: name, found: [], failed: false, note: "\(answer.how), empty")
+            }
+            let lyrics = Lyrics(lines: lines, sync: .none, source: "YouTube Music", credit: nil, rank: 5)
+            return LyricsProviderResult(name: name, found: [lyrics], failed: false, note: "\(answer.how) \(lines.count) lines")
+        } catch {
+            return LyricsProviderResult(name: name, found: [], failed: true, note: describe(error))
         }
-        return artist
     }
 }

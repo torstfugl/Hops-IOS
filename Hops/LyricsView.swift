@@ -13,9 +13,11 @@ final class LyricsModel: ObservableObject {
     /// Shared by every lyrics view, so closing and reopening the lyrics (each opening is a
     /// new view) shows a song's lyrics at once instead of fetching them again.
     private static var cache: [String: Lyrics] = [:]
-    private static var missing: Set<String> = [] {
-        didSet { if missing.count > 200 { missing.removeAll() } }
-    }
+    /// Songs every source cleanly said it has no lyrics for, and when. Only a sure "none"
+    /// is kept (a timeout or an error is asked again), and only for `missingFor`: a source's
+    /// hiccup that looked like "none" doesn't hide a song's lyrics for the whole session.
+    private static var missing: [String: Date] = [:]
+    private static let missingFor: TimeInterval = 10 * 60
 
     /// The song's length isn't known yet (it is needed to match lyrics): show it loading.
     func waitForDuration() { state = .loading }
@@ -26,29 +28,71 @@ final class LyricsModel: ObservableObject {
     /// Shows what is already known about this song's lyrics; false when nothing is yet.
     func showKnown(_ id: String) -> Bool {
         if let hit = Self.cache[id] { state = .found(PreparedLyrics(hit)); return true }
-        if Self.missing.contains(id) { state = .none; return true }
+        if let at = Self.missing[id] {
+            if Date().timeIntervalSince(at) < Self.missingFor { state = .none; return true }
+            Self.missing[id] = nil
+        }
         return false
     }
 
+    /// Asks every source (see `LyricsService.search`); when one couldn't be asked and none
+    /// had lyrics, asks once more a few seconds later before showing none.
     func load(_ track: Track, duration: Double) async {
         if showKnown(track.id) { return }
         state = .loading
-        do {
-            let lyrics = try await LyricsService.fetch(track, duration: track.duration ?? duration)
+        // The list's length first (AVPlayer's own figure can be off for these streams), then
+        // the player's settled one: lyrics may match either.
+        var durations = [Double]()
+        if let d = track.duration { durations.append(d) }
+        durations.append(duration)
+        var attempt = 1
+        while true {
+            let result = await LyricsService.search(track, durations: durations)
             if Task.isCancelled { return }
-            if let lyrics {
+            logSearch(track, durations: durations, result: result, attempt: attempt)
+            if let lyrics = result.best {
                 if Self.cache.count >= 50 { Self.cache.removeAll() }
                 Self.cache[track.id] = lyrics
                 state = .found(PreparedLyrics(lyrics))
-            } else {
-                Self.missing.insert(track.id)
-                state = .none
+                return
             }
-        } catch {
+            if !result.failed {
+                // A search without a length is less sure (Unison matches by it): not kept.
+                if durations.contains(where: { $0.isFinite && $0 > 0 }) { Self.rememberMissing(track.id) }
+                state = .none
+                return
+            }
             // A source couldn't be reached: none for now, asked again when the lyrics reopen.
+            if attempt >= 2 {
+                state = .none
+                return
+            }
+            attempt += 1
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
             if Task.isCancelled { return }
-            state = .none
         }
+    }
+
+    private static func rememberMissing(_ id: String) {
+        let now = Date()
+        missing = missing.filter { now.timeIntervalSince($0.value) < missingFor }
+        if missing.count >= 200 { missing.removeAll() }
+        missing[id] = now
+    }
+
+    /// One line in the playback log: which source answered, and what each one said.
+    private func logSearch(_ track: Track, durations: [Double], result: LyricsSearch, attempt: Int) {
+        let title = track.title.count > 40 ? String(track.title.prefix(40)) + "…" : track.title
+        let lengths = durations.filter { $0.isFinite && $0 > 0 }.map { "\(Int($0.rounded()))" }.joined(separator: "/")
+        let outcome: String
+        if let b = result.best {
+            outcome = "\(b.source) \(b.sync == .word ? "word" : (b.sync == .line ? "line" : "plain"))"
+        } else {
+            outcome = result.failed ? "none (unsure)" : "none"
+        }
+        let took = String(format: "%.1f", result.elapsed)
+        let again = attempt > 1 ? " (retry)" : ""
+        PlaybackLog.shared.add("lyrics \"\(title)\" [\(lengths)s]\(again): \(outcome) in \(took)s | " + result.notes.joined(separator: " | "))
     }
 }
 
@@ -67,7 +111,7 @@ struct LyricsView: View {
                 // without one finds nothing on LRCLib and would remember the song as having none.
                 let length = t.duration ?? player.duration
                 guard length > 0 else {
-                    if lengthStalled { await model.giveUp() } else { await model.waitForDuration() }
+                    if lengthStalled { await model.load(t, duration: 0) } else { await model.waitForDuration() }
                     return
                 }
                 await model.load(t, duration: length)
