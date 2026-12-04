@@ -9,6 +9,13 @@ struct CollectionView: View {
     /// it, and a playlist's songs can be taken out of it.
     let route: Route?
     let loader: () async throws -> MusicCollection
+    /// A list read a page at a time (playlists, Liked songs): its first page, shown at once,
+    /// and the token for the next; later pages are appended as they arrive, up to `pageCap`
+    /// songs. When set, `loader` is not used.
+    let pagedLoader: (() async throws -> (MusicCollection, String?))?
+    let pageCap: Int
+    /// Each batch of songs as it arrives (Liked songs marks them liked, for the hearts).
+    let onSongs: (@MainActor ([Track]) -> Void)?
     @EnvironmentObject var player: PlayerService
     @State private var collection: MusicCollection?
     @State private var error: String?
@@ -16,6 +23,12 @@ struct CollectionView: View {
     @State private var banner: String?
     /// The description shown whole (it starts clamped to a few lines).
     @State private var descriptionExpanded = false
+    /// Counts loads, so a page of an older load (a refresh started meanwhile) is dropped.
+    @State private var loadGeneration = 0
+    /// Later pages are still coming in.
+    @State private var loadingMore = false
+    /// The next page's token when reading the pages was cut short (the screen went away).
+    @State private var pendingToken: String?
     @AppStorage(DownloadsFeature.key) private var downloadsEnabled = true
 
     init(id: String, isAlbum: Bool) {
@@ -26,6 +39,13 @@ struct CollectionView: View {
             if isAlbum { return try await YTMClient.shared.album(id) }
             return try await YTMClient.shared.playlist(id)
         }
+        if isAlbum {
+            self.pagedLoader = nil
+        } else {
+            self.pagedLoader = { try await YTMClient.shared.playlistStart(id) }
+        }
+        self.pageCap = YTMClient.playlistLimit(id)
+        self.onSongs = nil
     }
 
     init(isAlbum: Bool = false, title: String? = nil, loader: @escaping () async throws -> MusicCollection) {
@@ -33,6 +53,21 @@ struct CollectionView: View {
         self.fixedTitle = title
         self.route = nil
         self.loader = loader
+        self.pagedLoader = nil
+        self.pageCap = 0
+        self.onSongs = nil
+    }
+
+    /// One of the account's song lists read a page at a time (Liked songs, Saved songs).
+    init(title: String, cap: Int, onSongs: (@MainActor ([Track]) -> Void)? = nil,
+         pages: @escaping () async throws -> (MusicCollection, String?)) {
+        self.isAlbum = false
+        self.fixedTitle = title
+        self.route = nil
+        self.loader = { try await pages().0 }
+        self.pagedLoader = pages
+        self.pageCap = cap
+        self.onSongs = onSongs
     }
 
     private var navTitle: String { fixedTitle ?? collection?.title ?? "" }
@@ -45,7 +80,18 @@ struct CollectionView: View {
                     ForEach(Array(c.tracks.enumerated()), id: \.offset) { i, t in
                         songRow(t, at: i, in: c)
                     }
-                    if c.tracks.isEmpty {
+                    if loadingMore {
+                        HStack {
+                            Spacer()
+                            ProgressView()
+                            Spacer()
+                        }
+                        .padding(.vertical, 12)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                        .accessibilityLabel("Loading more songs")
+                    }
+                    if c.tracks.isEmpty && !loadingMore {
                         EmptyStateView(icon: "music.note", title: "No songs here yet", message: emptyHint)
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
@@ -68,7 +114,13 @@ struct CollectionView: View {
         .navigationTitle(navTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { shareItem }
-        .task { if collection == nil { await load() } }
+        .task {
+            if collection == nil {
+                await load()
+            } else if let token = pendingToken {
+                await resume(token)
+            }
+        }
     }
 
     /// music.youtube.com's link to this album or playlist, when it has a public page.
@@ -149,6 +201,7 @@ struct CollectionView: View {
 
     private var emptyHint: String {
         if fixedTitle == LibraryKind.likedSongs.title { return "Songs you like on YouTube Music show up here." }
+        if fixedTitle == LibraryKind.savedSongs.title { return "Songs you like, and the songs of albums and playlists you save, show up here." }
         if fixedTitle == LibraryKind.history.title { return "Songs you play on YouTube Music show up here." }
         return isAlbum ? "This album has no songs to play." : "This playlist is empty."
     }
@@ -183,14 +236,22 @@ struct CollectionView: View {
     }
 
     /// Loads the page, or reloads it keeping the songs on screen until the new ones arrive.
-    private func load() async {
+    @MainActor private func load() async {
+        loadGeneration += 1
+        let generation: Int = loadGeneration
         if collection == nil { error = nil }
         do {
-            let loaded = try await loader()
-            collection = loaded
-            error = nil
+            if let pagedLoader {
+                try await loadPaged(pagedLoader, generation: generation)
+            } else {
+                let loaded = try await loader()
+                guard generation == loadGeneration else { return }
+                collection = loaded
+                error = nil
+            }
         } catch {
             if isCancellation(error) { return }
+            guard generation == loadGeneration else { return }
             if collection == nil {
                 self.error = friendlyMessage(error)
             } else {
@@ -198,6 +259,79 @@ struct CollectionView: View {
                 Haptics.failure()
             }
         }
+    }
+
+    /// A list read a page at a time. A first load shows the first page at once and appends
+    /// each later one as it arrives; a reload keeps the songs on screen and swaps in the
+    /// whole new list at the end (so the list doesn't shrink to a page and grow again).
+    /// A later page that fails ends the list there (`playlistPage`).
+    @MainActor private func loadPaged(_ start: () async throws -> (MusicCollection, String?), generation: Int) async throws {
+        let (first, token) = try await start()
+        guard generation == loadGeneration else { return }
+        onSongs?(first.tracks)
+        if collection == nil {
+            collection = first
+            error = nil
+            await appendPages(from: token, generation: generation)
+            return
+        }
+        var c: MusicCollection = first
+        var next: String? = token
+        var seen = Set<String>()
+        while c.tracks.count < pageCap, let t = next, seen.insert(t).inserted {
+            guard let (songs, after) = try await YTMClient.shared.playlistPage(t), !songs.isEmpty else { break }
+            guard generation == loadGeneration else { return }
+            let taken: [Track] = capped(songs, have: c.tracks.count)
+            c.tracks.append(contentsOf: taken)
+            onSongs?(taken)
+            next = after
+        }
+        guard generation == loadGeneration else { return }
+        collection = c
+        error = nil
+        pendingToken = nil
+    }
+
+    /// Appends the pages from `token` on to the songs on screen. Cut short (the screen went
+    /// away, which cancels its task), it keeps the token and carries on from there when the
+    /// screen shows again.
+    @MainActor private func appendPages(from token: String?, generation: Int) async {
+        var next: String? = token
+        var seen = Set<String>()
+        pendingToken = nil
+        loadingMore = next != nil
+        defer {
+            if generation == loadGeneration { loadingMore = false }
+        }
+        while let t = next, (collection?.tracks.count ?? pageCap) < pageCap, seen.insert(t).inserted {
+            let page: ([Track], String?)?
+            do {
+                page = try await YTMClient.shared.playlistPage(t)
+            } catch {
+                // Only a cancellation gets here (`playlistPage` keeps other failures quiet).
+                if generation == loadGeneration { pendingToken = t }
+                return
+            }
+            guard generation == loadGeneration else { return }
+            guard let (songs, after) = page, !songs.isEmpty else { return }
+            let taken: [Track] = capped(songs, have: collection?.tracks.count ?? 0)
+            collection?.tracks.append(contentsOf: taken)
+            onSongs?(taken)
+            next = after
+        }
+    }
+
+    /// Carries on reading a list whose later pages were cut short.
+    @MainActor private func resume(_ token: String) async {
+        loadGeneration += 1
+        let generation: Int = loadGeneration
+        await appendPages(from: token, generation: generation)
+    }
+
+    /// As many of `songs` as fit under `pageCap` with `have` read already.
+    private func capped(_ songs: [Track], have: Int) -> [Track] {
+        let room: Int = max(0, pageCap - have)
+        return songs.count > room ? Array(songs.prefix(room)) : songs
     }
 
     /// Pull to refresh. The fetch runs in its own task: a refresh's task is cancelled when the

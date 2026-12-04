@@ -20,7 +20,7 @@ struct LibraryView: View {
 
                 if auth.signedIn {
                     Section("Your music") {
-                        ForEach([LibraryKind.likedSongs, .playlists, .albums, .artists, .history], id: \.self) { kind in
+                        ForEach([LibraryKind.likedSongs, .savedSongs, .playlists, .albums, .artists, .history], id: \.self) { kind in
                             NavigationLink(value: Route.library(kind)) { Label(kind.title, systemImage: kind.icon) }
                         }
                     }
@@ -108,11 +108,17 @@ struct LibraryView: View {
 /// One of the signed-in lists: songs open like a playlist, the rest as a list of pages.
 struct LibraryListView: View {
     let kind: LibraryKind
+    @Environment(\.songActions) private var songActions
 
     var body: some View {
         switch kind {
         case .likedSongs:
-            CollectionView(title: kind.title) { try await YTMClient.shared.likedSongs() }
+            // Liked Music, read a page at a time; its songs show as liked in the hearts.
+            CollectionView(title: kind.title, cap: YTMClient.playlistLimit(YTMClient.likedMusicId), onSongs: markLiked) {
+                try await YTMClient.shared.likedMusicStart()
+            }
+        case .savedSongs:
+            CollectionView(title: kind.title, cap: 5000) { try await YTMClient.shared.savedSongsStart() }
         case .history:
             CollectionView(title: kind.title) { try await YTMClient.shared.history() }
         case .playlists:
@@ -122,6 +128,12 @@ struct LibraryListView: View {
         case .artists:
             LibraryCardsView(kind: kind) { try await YTMClient.shared.libraryArtists() }
         }
+    }
+
+    /// Songs Liked Music lists are liked: Now Playing's heart and the menus say so.
+    private var markLiked: (@MainActor ([Track]) -> Void)? {
+        guard let center = songActions else { return nil }
+        return { tracks in center.noteLiked(tracks.map { $0.id }) }
     }
 }
 
@@ -173,7 +185,7 @@ struct LibraryCardsView: View {
         case .playlists: return "Playlists you make or save on YouTube Music show up here."
         case .albums: return "Albums you add to your library on YouTube Music show up here."
         case .artists: return "Artists you subscribe to on YouTube Music show up here."
-        case .likedSongs, .history: return "Pull down to check again."
+        case .likedSongs, .savedSongs, .history: return "Pull down to check again."
         }
     }
 

@@ -36,22 +36,45 @@ extension YTMClient {
         return parsed.0
     }
 
-    /// A playlist with up to `limit` songs (it pages 100 at a time).
-    func playlist(_ id: String, limit: Int = 300) async throws -> MusicCollection {
+    /// How many songs of playlist `id` to read. A mix ("RD…") continues without end, so it
+    /// stops at 500 (as the desktop does); other lists end, and are read up to 5,000 songs
+    /// (Liked Music included), which keeps a huge list's memory and requests in bounds.
+    static func playlistLimit(_ id: String) -> Int {
+        let bare: String = id.hasPrefix("VL") ? String(id.dropFirst(2)) : id
+        return bare.hasPrefix("RD") ? 500 : 5000
+    }
+
+    /// A playlist's header and first page (about 100 songs), and the next page's token.
+    func playlistStart(_ id: String) async throws -> (MusicCollection, String?) {
         let browse = id.hasPrefix("VL") ? id : "VL" + id
         let v = try await webCall("browse", ["browseId": browse])
         guard let parsed = Self.collection(v, id: id, isAlbum: false) else {
             throw PlaybackError.network("YouTube Music returned an empty playlist.")
         }
-        var c = parsed.0
-        var token = parsed.1
-        while c.tracks.count < limit, let t = token {
-            let (songs, next) = try await continuePage(t)
-            if songs.isEmpty { break }
+        return parsed
+    }
+
+    /// A playlist with up to `limit` songs (by default `playlistLimit(id)`). It pages 100 at
+    /// a time; a later page that fails keeps the songs read so far.
+    func playlist(_ id: String, limit: Int? = nil) async throws -> MusicCollection {
+        let (first, token) = try await playlistStart(id)
+        var c = first
+        let cap: Int = limit ?? Self.playlistLimit(id)
+        var next: String? = token
+        var seen = Set<String>()
+        while c.tracks.count < cap, let t = next, seen.insert(t).inserted {
+            guard let (songs, after) = try await playlistPage(t), !songs.isEmpty else { break }
             c.tracks.append(contentsOf: songs)
-            token = next
+            next = after
         }
+        if c.tracks.count > cap { c.tracks.removeLast(c.tracks.count - cap) }
         return c
+    }
+
+    /// A playlist page after the first (`continuePage`), nil when it failed: the pages read
+    /// so far are kept. A cancellation is passed on.
+    func playlistPage(_ token: String) async throws -> ([Track], String?)? {
+        try await laterPage({ try await self.continuePage(token) })
     }
 
     /// The next page of a playlist-like list: its songs and the token for the one after.

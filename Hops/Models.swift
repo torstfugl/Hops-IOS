@@ -132,11 +132,14 @@ enum Route: Hashable, Codable {
 
 /// The lists under Library once signed in.
 enum LibraryKind: Hashable, Codable {
-    case likedSongs, playlists, albums, artists, history
+    /// Liked songs is Liked Music ("LM"); saved songs is Library › Songs on the website
+    /// (liked songs and those of saved albums and playlists: "Saved" on the desktop).
+    case likedSongs, savedSongs, playlists, albums, artists, history
 
     var title: String {
         switch self {
         case .likedSongs: return "Liked songs"
+        case .savedSongs: return "Saved songs"
         case .playlists: return "Playlists"
         case .albums: return "Albums"
         case .artists: return "Artists"
@@ -147,6 +150,7 @@ enum LibraryKind: Hashable, Codable {
     var icon: String {
         switch self {
         case .likedSongs: return "heart.fill"
+        case .savedSongs: return "music.note"
         case .playlists: return "music.note.list"
         case .albums: return "square.stack"
         case .artists: return "music.mic"

@@ -172,7 +172,7 @@ struct NowPlayingView: View {
                     .frame(maxWidth: .infinity)
                 HStack(alignment: .top, spacing: 8) {
                     titleBlock
-                    NowPlayingMoreButton(track: player.current)
+                    songButtons
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -181,8 +181,16 @@ struct NowPlayingView: View {
                 smallCover
                 titleBlock
                 Spacer(minLength: 0)
-                NowPlayingMoreButton(track: player.current)
+                songButtons
             }
+        }
+    }
+
+    /// The heart (a tap likes, a press and hold dislikes) and the song's "⋯" menu.
+    private var songButtons: some View {
+        HStack(spacing: 2) {
+            NowPlayingLikeButton(track: player.current)
+            NowPlayingMoreButton(track: player.current)
         }
     }
 

@@ -110,6 +110,52 @@ final class SongActionCenter: ObservableObject {
         }
     }
 
+    /// Dislike the song (YouTube Music then plays less like it), or clear a dislike when it
+    /// is known to be disliked. Disliking the song that is playing skips it at once, as
+    /// YouTube Music does. Shown at once, and taken back if YouTube Music refuses it (the
+    /// skip stays).
+    func toggleDislike(_ track: Track) async -> SongActionOutcome {
+        guard requireSignIn("dislike songs") else { return .needsSignIn }
+        syncRatingsAccount()
+        let id = track.id
+        let before: SongRating? = ratings[id]
+        let wasDisliked = before == .dislike
+        let target: SongRating = wasDisliked ? .indifferent : .dislike
+        ratings[id] = target
+        changing.insert(id)
+        defer { changing.remove(id) }
+        if !wasDisliked, let player, player.current?.id == id {
+            player.next()
+        }
+        do {
+            try await YTMClient.shared.setRating(id, to: target, from: before)
+            if wasDisliked {
+                toasts?.show("Dislike removed", icon: "hand.thumbsdown")
+            } else {
+                toasts?.show("Disliked “\(track.title)”", icon: "hand.thumbsdown.fill")
+            }
+            return .done
+        } catch {
+            if ratings[id] == target { ratings[id] = before }
+            failure(wasDisliked ? "Couldn't remove the dislike" : "Couldn't dislike “\(track.title)”", error)
+            return .failed
+        }
+    }
+
+    /// Songs a list of the account's liked songs (Liked Music) holds: liked, unless a
+    /// change to one is under way here.
+    func noteLiked(_ videoIds: [String]) {
+        guard signedIn, !videoIds.isEmpty else { return }
+        syncRatingsAccount()
+        var updated: [String: SongRating] = ratings
+        var changed = false
+        for id in videoIds where !changing.contains(id) && updated[id] != .like {
+            updated[id] = .like
+            changed = true
+        }
+        if changed { ratings = updated }
+    }
+
     /// Reads the account's rating of `videoId` (one request), for the playing song while
     /// Now Playing is open. Quiet on failure: the menu then just says "Like".
     func loadRating(_ videoId: String) async {

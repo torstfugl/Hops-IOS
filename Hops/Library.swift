@@ -69,21 +69,29 @@ extension YTMClient {
         return out
     }
 
-    /// Library › Songs as the website lists it: liked songs and the songs of saved albums.
-    func likedSongs() async throws -> MusicCollection {
+    /// Liked Music: the account's liked songs, YouTube Music's automatic playlist "LM"
+    /// (browse id "VLLM"), as the desktop's Library › Songs loads it: like any playlist,
+    /// newest like first. Its header and first page, and the next page's token.
+    func likedMusicStart() async throws -> (MusicCollection, String?) {
+        try requireSignIn()
+        return try await playlistStart(Self.likedMusicId)
+    }
+
+    static let likedMusicId = "LM"
+
+    /// Library › Songs as the website lists it ("Saved" on the desktop): liked songs and the
+    /// songs of albums and playlists saved to the library. Its first page, and the next
+    /// page's token (later pages continue as a playlist's do).
+    func savedSongsStart() async throws -> (MusicCollection, String?) {
         try requireSignIn()
         let v = try await webCall("browse", ["browseId": "FEmusic_liked_videos"])
         let sections = v["contents"]["singleColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"].array
         let shelf = sections.map { $0["musicShelfRenderer"] }.first(where: { $0.exists }) ?? JSON(nil)
         let rows = shelf["contents"].array
-        var tracks = rows.compactMap { Self.listItem($0["musicResponsiveListItemRenderer"]) }
-        var next = Self.itemToken(rows) ?? Self.continuation(shelf)
-        while tracks.count < 2000, let t = next {
-            guard let (songs, token) = try await laterPage({ try await self.continuePage(t) }), !songs.isEmpty else { break }
-            tracks.append(contentsOf: songs)
-            next = token
-        }
-        return MusicCollection(id: "liked", isAlbum: false, title: "Liked songs", subtitle: "\(tracks.count) songs", description: nil, thumbnail: nil, tracks: tracks)
+        let tracks = rows.compactMap { Self.listItem($0["musicResponsiveListItemRenderer"]) }
+        let next = Self.itemToken(rows) ?? Self.continuation(shelf)
+        let c = MusicCollection(id: "saved", isAlbum: false, title: "Saved songs", subtitle: "", description: nil, thumbnail: nil, tracks: tracks)
+        return (c, next)
     }
 
     /// Recently played, newest first, each song once.
@@ -103,7 +111,7 @@ extension YTMClient {
 
     /// A page after the first. A failure keeps the pages already read (nil: stop there), but
     /// a cancellation is passed on, so a list cut short isn't taken for the whole of it.
-    private func laterPage<T>(_ load: () async throws -> T) async throws -> T? {
+    func laterPage<T>(_ load: () async throws -> T) async throws -> T? {
         do {
             return try await load()
         } catch {

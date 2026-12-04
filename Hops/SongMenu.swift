@@ -93,6 +93,7 @@ struct SongMenuItems: View {
 
     @ViewBuilder private var accountItems: some View {
         Button { like() } label: { Label(likeTitle, systemImage: likeIcon) }
+        Button { dislike() } label: { Label(dislikeTitle, systemImage: dislikeIcon) }
         Button { center.requestAddToPlaylist(track) } label: {
             Label("Add to playlist…", systemImage: "text.badge.plus")
         }
@@ -162,6 +163,10 @@ struct SongMenuItems: View {
     private var knownLiked: Bool { center.rating(of: track) == .like }
     private var likeTitle: String { knownLiked ? "Remove like" : "Like" }
     private var likeIcon: String { knownLiked ? "heart.slash" : "heart" }
+    /// "Remove dislike" only when the song is known to be disliked, as for the like.
+    private var knownDisliked: Bool { center.rating(of: track) == .dislike }
+    private var dislikeTitle: String { knownDisliked ? "Remove dislike" : "Dislike" }
+    private var dislikeIcon: String { knownDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown" }
 
     /// The page this list is, so "Go to" it again is left out.
     private var currentPage: Route? {
@@ -196,6 +201,15 @@ struct SongMenuItems: View {
         let track = self.track
         Task { @MainActor in
             let outcome = await center.toggleLike(track)
+            SongActions.feel(outcome)
+        }
+    }
+
+    private func dislike() {
+        let center = self.center
+        let track = self.track
+        Task { @MainActor in
+            let outcome = await center.toggleDislike(track)
             SongActions.feel(outcome)
         }
     }
@@ -375,6 +389,104 @@ struct NowPlayingMoreButton: View {
             .foregroundColor(.white.opacity(0.85))
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())
+    }
+}
+
+/// Now Playing's heart: a tap likes the song playing, or takes the like away; press and
+/// hold for Dislike (which skips the song, as YouTube Music does). Filled in the accent
+/// colour when the song is known to be liked: from a like made here, from Liked songs as
+/// last read, or from the rating read while Now Playing is open. Signed out it shows dim,
+/// and a tap says how to sign in.
+struct NowPlayingLikeButton: View {
+    let track: Track?
+    @Environment(\.songActions) private var center
+
+    var body: some View {
+        if let track, let center {
+            NowPlayingLikeControl(track: track, center: center)
+        }
+    }
+}
+
+@MainActor
+private struct NowPlayingLikeControl: View {
+    let track: Track
+    @ObservedObject var center: SongActionCenter
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var rating: SongRating? { center.rating(of: track) }
+    private var liked: Bool { rating == .like }
+    private var disliked: Bool { rating == .dislike }
+
+    private var iconName: String {
+        if liked { return "heart.fill" }
+        if disliked { return "hand.thumbsdown.fill" }
+        return "heart"
+    }
+
+    private var iconColor: Color {
+        if liked { return Color.accentColor }
+        return Color.white.opacity(center.signedIn ? 0.85 : 0.45)
+    }
+
+    var body: some View {
+        Menu {
+            Button { toggleLike() } label: {
+                Label(liked ? "Remove like" : "Like", systemImage: liked ? "heart.slash" : "heart")
+            }
+            Button { toggleDislike() } label: {
+                Label(disliked ? "Remove dislike" : "Dislike", systemImage: disliked ? "hand.thumbsdown.fill" : "hand.thumbsdown")
+            }
+        } label: {
+            glyph
+        } primaryAction: {
+            toggleLike()
+        }
+        .accessibilityLabel(liked ? "Remove like" : "Like")
+        .accessibilityValue(liked ? "Liked" : (disliked ? "Disliked" : ""))
+        .accessibilityHint("Press and hold to dislike")
+        .accessibilityAction(named: Text(disliked ? "Remove dislike" : "Dislike")) { toggleDislike() }
+    }
+
+    /// A glassy round button, like the "⋯" beside it.
+    private var glyph: some View {
+        ZStack {
+            Circle().fill(Color.white.opacity(liked ? 0.18 : 0.12))
+            Image(systemName: iconName)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(iconColor)
+                .id(iconName)
+                .transition(glyphTransition)
+        }
+        .frame(width: 34, height: 34)
+        .frame(width: 44, height: 44)
+        .contentShape(Rectangle())
+        .animation(.spring(response: 0.3, dampingFraction: 0.6), value: iconName)
+    }
+
+    private var glyphTransition: AnyTransition {
+        reduceMotion ? AnyTransition.opacity : AnyTransition.scale(scale: 0.5).combined(with: .opacity)
+    }
+
+    /// A tap at once (the heart changes at once too); a failure buzz if it's refused.
+    private func toggleLike() {
+        let center = self.center
+        let track = self.track
+        if center.signedIn { Haptics.impact(liked ? .light : .medium) }
+        Task { @MainActor in
+            let outcome = await center.toggleLike(track)
+            if case .failed = outcome { Haptics.failure() }
+        }
+    }
+
+    private func toggleDislike() {
+        let center = self.center
+        let track = self.track
+        if center.signedIn { Haptics.impact(.medium) }
+        Task { @MainActor in
+            let outcome = await center.toggleDislike(track)
+            if case .failed = outcome { Haptics.failure() }
+        }
     }
 }
 
