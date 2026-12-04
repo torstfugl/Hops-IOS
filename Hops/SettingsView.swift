@@ -16,6 +16,7 @@ struct SettingsView: View {
     @AppStorage("seekKnobAlways") private var seekKnobAlways = false
     @AppStorage("perfOverlay") private var perfOverlay = false
     @AppStorage("hapticsEnabled") private var hapticsEnabled = true
+    @AppStorage("lyricLetterWave") private var lyricLetterWave = true
     @State private var confirmSignOut = false
     @State private var confirmClearRecent = false
 
@@ -181,6 +182,11 @@ struct SettingsView: View {
                              subtitle: "Word-by-word lyrics from Unison, line-synced lyrics from LRCLib, and YouTube Music's own as a fallback.")
                 .settingsRowFrame()
                 .accessibilityElement(children: .combine)
+            SettingsDivider()
+            SettingsToggleRow(icon: "textformat.abc", tint: SettingsTint.lyrics,
+                              title: "Letter animation",
+                              subtitle: "Letters rise as they're sung and words pop in. Off with Reduce Motion.",
+                              isOn: $lyricLetterWave)
         }
     }
 

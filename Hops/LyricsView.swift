@@ -291,6 +291,8 @@ private struct SyncedLyricsView: View {
     @EnvironmentObject var player: PlayerService
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .title) private var typeScale: CGFloat = 1
+    /// Settings › Lyrics › Letter animation.
+    @AppStorage("lyricLetterWave") private var letterWave = true
 
     var body: some View {
         GeometryReader { geo in
@@ -299,6 +301,7 @@ private struct SyncedLyricsView: View {
                 clock: player.clock,
                 player: player,
                 reduceMotion: reduceMotion,
+                waves: letterWave && !reduceMotion,
                 metrics: LyricMetrics.forWidth(geo.size.width - 56, typeScale: typeScale),
                 viewport: geo.size.height
             )
@@ -311,10 +314,15 @@ private struct SyncedLyricsTimeline: View {
     let prepared: PreparedLyrics
     /// When the reader last dragged the lyrics: auto-scroll waits a few seconds after it.
     @State private var draggedAt = Date.distantPast
+    /// A line-synced line's words are rippling in: the clock runs at 60 fps meanwhile.
+    @State private var cascading = false
+    @State private var cascadeRun = 0
     /// Watched so a seek while paused (no timeline ticks then) still moves the highlight.
     @ObservedObject var clock: PlaybackClock
     @ObservedObject var player: PlayerService
     let reduceMotion: Bool
+    /// Letters float and words pop on the line being sung.
+    let waves: Bool
     let metrics: LyricMetrics
     let viewport: CGFloat
 
@@ -327,7 +335,7 @@ private struct SyncedLyricsTimeline: View {
     /// for line timing, so the highlight lands with the voice rather than after it.
     private var leadMs: Int { lyrics.sync == .word ? 150 : 115 }
 
-    private var frameInterval: Double { lyrics.sync == .word ? 1.0 / 60.0 : 1.0 / 30.0 }
+    private var frameInterval: Double { (lyrics.sync == .word || cascading) ? 1.0 / 60.0 : 1.0 / 30.0 }
 
     private var follow: Animation? {
         reduceMotion ? nil : Animation.spring(response: 0.6, dampingFraction: 0.86)
@@ -350,6 +358,7 @@ private struct SyncedLyricsTimeline: View {
                     .simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { _ in draggedAt = Date() })
             }
             .onChange(of: active) { new in
+                startCascade(new)
                 // Hands off while the reader drags; the next line change after 3 s re-centres.
                 guard Date().timeIntervalSince(draggedAt) > 3 else { return }
                 let target = scrollTarget(new)
@@ -361,6 +370,22 @@ private struct SyncedLyricsTimeline: View {
                 let target = scrollTarget(active)
                 DispatchQueue.main.async { proxy.scrollTo(target, anchor: Self.anchor) }
             }
+        }
+    }
+
+    /// A line-synced line just started: 60 fps while its words ripple in (~1.3 s), then
+    /// back to 30.
+    private func startCascade(_ index: Int?) {
+        guard lyrics.sync != .word, let i = index, i >= 0, i < prepared.lines.count else { return }
+        let line = prepared.lines[i]
+        guard line.lineSynced else { return }
+        cascadeRun += 1
+        let run = cascadeRun
+        cascading = true
+        let secs = Double(max(0, line.settleMs - line.line.start)) / 1000 + 0.1
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(secs * 1_000_000_000))
+            if cascadeRun == run { cascading = false }
         }
     }
 
@@ -403,8 +428,11 @@ private struct SyncedLyricsTimeline: View {
         let rel = LyricLineView.relative(i, active: active)
         // Only the line being sung follows the time, and only if something in it does.
         let timed = rel == 0 && (!line.groups.isEmpty || !line.backing.isEmpty || line.isBreak)
-        return LyricLineView(line: line, index: i, rel: rel, ms: timed ? ms : 0,
-                             metrics: metrics, reduceMotion: reduceMotion)
+        var lineMs = timed ? ms : 0
+        // A line-synced line is still once its words have lit: no more redrawing it.
+        if timed && line.lineSynced { lineMs = min(ms, line.settleMs) }
+        return LyricLineView(line: line, index: i, rel: rel, ms: lineMs,
+                             metrics: metrics, reduceMotion: reduceMotion, waves: waves)
             .equatable()
             .id(i)
             .contentShape(Rectangle())
@@ -431,10 +459,12 @@ private struct LyricLineView: View, Equatable {
     let ms: Int
     let metrics: LyricMetrics
     let reduceMotion: Bool
+    /// Letters float and words pop while the line is sung.
+    let waves: Bool
 
     nonisolated static func == (a: LyricLineView, b: LyricLineView) -> Bool {
         guard a.index == b.index, a.rel == b.rel, a.ms == b.ms else { return false }
-        guard a.reduceMotion == b.reduceMotion, a.metrics == b.metrics else { return false }
+        guard a.reduceMotion == b.reduceMotion, a.waves == b.waves, a.metrics == b.metrics else { return false }
         guard a.line.line.start == b.line.line.start, a.line.line.text == b.line.line.text else { return false }
         return a.line.groups.count == b.line.groups.count && a.line.backing.count == b.line.backing.count
     }
@@ -471,6 +501,8 @@ private struct LyricLineView: View, Equatable {
             LyricBreakDots(progress: breakProgress, seconds: Double(ms) / 1000, active: isActive,
                            metrics: metrics, reduceMotion: reduceMotion)
         } else if !line.groups.isEmpty {
+            // Line-synced lines too (their words ripple in): laid out by word whether sung
+            // or not, so a line doesn't reflow as it starts.
             wordFlow(line.groups, size: metrics.size, weight: .bold, strength: 1)
         } else if !line.line.text.isEmpty {
             Text(line.line.text)
@@ -491,37 +523,67 @@ private struct LyricLineView: View, Equatable {
     private func wordFlow(_ groups: [LyricWordGroup], size: CGFloat, weight: Font.Weight, strength: Double) -> some View {
         let font = Font.system(size: size, weight: weight)
         let spacing = size * 0.26
+        let semibold = weight == Font.Weight.semibold
         return LyricFlowLayout(spacing: spacing, rowSpacing: metrics.rowSpacing) {
             ForEach(groups.indices, id: \.self) { g in
-                groupView(groups[g], font: font, strength: strength)
+                groupView(groups[g], font: font, size: size, semibold: semibold, strength: strength)
             }
         }
     }
 
-    private func groupView(_ group: LyricWordGroup, font: Font, strength: Double) -> some View {
-        HStack(spacing: 0) {
+    private func groupView(_ group: LyricWordGroup, font: Font, size: CGFloat, semibold: Bool, strength: Double) -> some View {
+        let pop = wobble(group, size: size)
+        return HStack(spacing: 0) {
             ForEach(group.tokens.indices, id: \.self) { t in
-                tokenView(group.tokens[t], font: font, strength: strength)
+                tokenView(group.tokens[t], font: font, size: size, semibold: semibold, strength: strength)
             }
+        }
+        .scaleEffect(x: pop.sx, y: 1, anchor: .center)
+        .offset(x: pop.tx, y: 0)
+    }
+
+    /// The word's sideways pop as it starts (shift in points, horizontal scale); none on
+    /// other lines, for long words, or with Reduce Motion.
+    private func wobble(_ group: LyricWordGroup, size: CGFloat) -> (tx: CGFloat, sx: CGFloat) {
+        guard isActive, waves, let first = group.tokens.first else { return (0, 1) }
+        var chars = 0
+        for t in group.tokens { chars += t.text.count }
+        guard chars <= LyricWobble.maxChars else { return (0, 1) }
+        let w = LyricWobble.at(Double(ms - first.start) / 1000)
+        return (CGFloat(w.tx) * size, CGFloat(w.sx))
+    }
+
+    /// The line being sung: unsung words dim, sung ones lit by the sweep, their letters
+    /// floating as it reaches them. Any other line: all of it in one colour, its dimming
+    /// done by the line's opacity.
+    @ViewBuilder
+    private func tokenView(_ token: LyricToken, font: Font, size: CGFloat, semibold: Bool, strength: Double) -> some View {
+        if isActive && waves, let shape = LetterShapes.shape(token.text, size: size, semibold: semibold) {
+            KaraokeLetters(
+                shape: shape,
+                font: font,
+                base: 0.35 * strength,
+                litOpacity: strength,
+                sweep: LyricSweep.at(ms, token: token, glowRadius: metrics.glow),
+                pose: LetterWave.pose(count: shape.letters.count, token: token, ms: ms, size: size),
+                pad: (size * 0.15).rounded()
+            )
+            .transition(.identity)
+        } else {
+            KaraokeToken(
+                text: token.text,
+                font: font,
+                base: (isActive ? 0.35 : 1) * strength,
+                litOpacity: isActive ? strength : 0,
+                sweep: sweep(token)
+            )
+            .transition(.identity)
         }
     }
 
-    /// The line being sung: unsung words dim, sung ones lit by the sweep. Any other line:
-    /// all of it in one colour, its dimming done by the line's opacity.
-    private func tokenView(_ token: LyricToken, font: Font, strength: Double) -> some View {
-        let sweep: LyricSweep
-        if isActive {
-            sweep = LyricSweep.at(ms, token: token, glowRadius: metrics.glow)
-        } else {
-            sweep = rel < 0 ? LyricSweep.lit : LyricSweep.unlit
-        }
-        return KaraokeToken(
-            text: token.text,
-            font: font,
-            base: (isActive ? 0.35 : 1) * strength,
-            litOpacity: isActive ? strength : 0,
-            sweep: sweep
-        )
+    private func sweep(_ token: LyricToken) -> LyricSweep {
+        if isActive { return LyricSweep.at(ms, token: token, glowRadius: metrics.glow) }
+        return rel < 0 ? LyricSweep.lit : LyricSweep.unlit
     }
 }
 
