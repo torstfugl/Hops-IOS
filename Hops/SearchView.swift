@@ -41,6 +41,9 @@ struct SearchView: View {
                     ui.searching = isFocused
                     // Settings can clear the history while this tab keeps its old copy.
                     if isFocused { recents = Self.loadRecents() }
+                    // The field emptied and left (the search home scrolled, or Return): stay on
+                    // the search home rather than flip back to the old results under an empty field.
+                    if !isFocused && trimmedText.isEmpty && !submitted.isEmpty { leaveResults() }
                 }
                 .onChange(of: ui.tab) { tab in
                     // Back from Settings, which can clear the history: the search home shows it as it is.
@@ -242,6 +245,15 @@ struct SearchView: View {
     private func edit(_ r: String) {
         text = r
         focused = true
+    }
+
+    /// Forgets the search shown (its results stay cached), for the search home.
+    private func leaveResults() {
+        searchTask?.cancel()
+        searchRun += 1
+        loading = false
+        error = nil
+        submitted = ""
     }
 
     private func clearRecents() {

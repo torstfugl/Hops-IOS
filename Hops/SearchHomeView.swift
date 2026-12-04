@@ -17,12 +17,18 @@ struct SearchHomeView: View {
 
     @EnvironmentObject var player: PlayerService
     @EnvironmentObject var auth: AuthService
+    @EnvironmentObject var ui: UIState
     /// Bumped by a tap on Search in the tab bar while this page is in front: back to the top.
     @Environment(\.scrollToTopTick) private var scrollToTopTick
     /// Shelves from the Home feed saved on disk (kept between visits, so they don't pop in).
     @State private var featured: [Shelf] = SearchHomeFeatured.remembered
 
     private static let topID = "search-home-top"
+
+    private struct FeaturedKey: Equatable {
+        let epoch: Int
+        let onTab: Bool
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -34,7 +40,9 @@ struct SearchHomeView: View {
                 withAnimation(.easeInOut(duration: 0.35)) { proxy.scrollTo(Self.topID, anchor: .top) }
             }
         }
-        .task(id: auth.epoch) { await loadFeatured() }
+        // Read again on each visit to the tab too: the Search layer stays alive from launch,
+        // before Home has saved the fresh feed.
+        .task(id: FeaturedKey(epoch: auth.epoch, onTab: ui.tab == .search)) { await loadFeatured() }
     }
 
     private var sections: some View {
