@@ -23,6 +23,12 @@ struct HopsApp: App {
     init() {
         // Covers are fetched once and kept: scrolling and tab switches don't download them again.
         URLCache.shared = URLCache(memoryCapacity: 64 << 20, diskCapacity: 400 << 20)
+        // Lists sit on the animated backdrop: their rows must not paint the opaque system
+        // background (the black bands seen over the cover glow).
+        UITableView.appearance().backgroundColor = .clear
+        UITableViewCell.appearance().backgroundColor = .clear
+        UICollectionView.appearance().backgroundColor = .clear
+        UICollectionViewCell.appearance().backgroundColor = .clear
     }
 
     var body: some Scene {
