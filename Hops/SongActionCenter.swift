@@ -39,8 +39,16 @@ final class SongActionCenter: ObservableObject {
 
     /// The sign-in `ratings` belong to: another account's (or none) aren't shown.
     private var ratingsEpoch = -1
-    /// Songs whose like is being changed: a rating read meanwhile is older than the change.
-    private var changing: Set<String> = []
+    /// Songs whose rating is being changed, and by how many changes: a rating read
+    /// meanwhile is older than the change.
+    private var changing: [String: Int] = [:]
+    /// Each song's latest rating write. The next one waits for it, so rapid taps reach
+    /// YouTube Music in the order they were made (a like then its removal, not the reverse).
+    private var ratingWrites: [String: Task<Void, Error>] = [:]
+    /// Each song's latest rating change (a count across songs): a failed change is taken
+    /// back only while it is still the latest, even if a later one set the same rating.
+    private var latestChange: [String: Int] = [:]
+    private var changeClock = 0
     /// The account's playlists, for the picker to show at once; kept per sign-in.
     private var playlistCache: (epoch: Int, cards: [Card])?
 
@@ -92,10 +100,13 @@ final class SongActionCenter: ObservableObject {
         let wasLiked = before == .like
         let target: SongRating = wasLiked ? .indifferent : .like
         ratings[id] = target
-        changing.insert(id)
-        defer { changing.remove(id) }
+        changing[id, default: 0] += 1
+        defer { endChange(id) }
+        changeClock += 1
+        let change: Int = changeClock
+        latestChange[id] = change
         do {
-            try await YTMClient.shared.setRating(id, to: target, from: before)
+            try await rateInTurn(id, to: target, from: before)
             if wasLiked {
                 toasts?.show("Removed from Liked songs", icon: "heart.slash")
             } else {
@@ -104,10 +115,28 @@ final class SongActionCenter: ObservableObject {
             return .done
         } catch {
             // Roll back, unless another change has replaced this one meanwhile.
-            if ratings[id] == target { ratings[id] = before }
+            if latestChange[id] == change { ratings[id] = before }
             failure(wasLiked ? "Couldn't remove the like" : "Couldn't like “\(track.title)”", error)
             return .failed
         }
+    }
+
+    private func endChange(_ id: String) {
+        let left: Int = (changing[id] ?? 1) - 1
+        changing[id] = left > 0 ? left : nil
+        if left <= 0 { latestChange[id] = nil }
+    }
+
+    /// Sends the rating after the song's earlier writes have finished (failed or not).
+    private func rateInTurn(_ id: String, to target: SongRating, from before: SongRating?) async throws {
+        let previous: Task<Void, Error>? = ratingWrites[id]
+        let write = Task { @MainActor in
+            _ = await previous?.result
+            try await YTMClient.shared.setRating(id, to: target, from: before)
+        }
+        ratingWrites[id] = write
+        defer { if ratingWrites[id] == write { ratingWrites[id] = nil } }
+        try await write.value
     }
 
     /// Dislike the song (YouTube Music then plays less like it), or clear a dislike when it
@@ -122,13 +151,16 @@ final class SongActionCenter: ObservableObject {
         let wasDisliked = before == .dislike
         let target: SongRating = wasDisliked ? .indifferent : .dislike
         ratings[id] = target
-        changing.insert(id)
-        defer { changing.remove(id) }
+        changing[id, default: 0] += 1
+        defer { endChange(id) }
+        changeClock += 1
+        let change: Int = changeClock
+        latestChange[id] = change
         if !wasDisliked, let player, player.current?.id == id {
             player.next()
         }
         do {
-            try await YTMClient.shared.setRating(id, to: target, from: before)
+            try await rateInTurn(id, to: target, from: before)
             if wasDisliked {
                 toasts?.show("Dislike removed", icon: "hand.thumbsdown")
             } else {
@@ -136,7 +168,7 @@ final class SongActionCenter: ObservableObject {
             }
             return .done
         } catch {
-            if ratings[id] == target { ratings[id] = before }
+            if latestChange[id] == change { ratings[id] = before }
             failure(wasDisliked ? "Couldn't remove the dislike" : "Couldn't dislike “\(track.title)”", error)
             return .failed
         }
@@ -149,7 +181,7 @@ final class SongActionCenter: ObservableObject {
         syncRatingsAccount()
         var updated: [String: SongRating] = ratings
         var changed = false
-        for id in videoIds where !changing.contains(id) && updated[id] != .like {
+        for id in videoIds where changing[id] == nil && updated[id] != .like {
             updated[id] = .like
             changed = true
         }
@@ -165,7 +197,7 @@ final class SongActionCenter: ObservableObject {
         let epoch: Int = accountEpoch
         do {
             let found = try await YTMClient.shared.songRating(videoId)
-            guard let found, !changing.contains(videoId), epoch == accountEpoch, ratings[videoId] == nil else { return }
+            guard let found, changing[videoId] == nil, epoch == accountEpoch, ratings[videoId] == nil else { return }
             ratings[videoId] = found
         } catch {
             return

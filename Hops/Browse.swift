@@ -45,9 +45,11 @@ extension YTMClient {
     }
 
     /// A playlist's header and first page (about 100 songs), and the next page's token.
-    func playlistStart(_ id: String) async throws -> (MusicCollection, String?) {
+    /// `signedIn` (an account's own list, Liked Music): an expired sign-in says so, rather
+    /// than reading as an empty playlist.
+    func playlistStart(_ id: String, signedIn: Bool = false) async throws -> (MusicCollection, String?) {
         let browse = id.hasPrefix("VL") ? id : "VL" + id
-        let v = try await webCall("browse", ["browseId": browse])
+        let v = try await webCall("browse", ["browseId": browse], signedIn: signedIn)
         guard let parsed = Self.collection(v, id: id, isAlbum: false) else {
             throw PlaybackError.network("YouTube Music returned an empty playlist.")
         }

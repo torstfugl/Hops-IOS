@@ -74,7 +74,7 @@ extension YTMClient {
     /// newest like first. Its header and first page, and the next page's token.
     func likedMusicStart() async throws -> (MusicCollection, String?) {
         try requireSignIn()
-        return try await playlistStart(Self.likedMusicId)
+        return try await playlistStart(Self.likedMusicId, signedIn: true)
     }
 
     static let likedMusicId = "LM"

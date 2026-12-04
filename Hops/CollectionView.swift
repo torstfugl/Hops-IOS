@@ -239,6 +239,8 @@ struct CollectionView: View {
     @MainActor private func load() async {
         loadGeneration += 1
         let generation: Int = loadGeneration
+        // An older load still appending pages stops at its next page and leaves this alone.
+        loadingMore = false
         if collection == nil { error = nil }
         do {
             if let pagedLoader {
@@ -264,7 +266,7 @@ struct CollectionView: View {
     /// A list read a page at a time. A first load shows the first page at once and appends
     /// each later one as it arrives; a reload keeps the songs on screen and swaps in the
     /// whole new list at the end (so the list doesn't shrink to a page and grow again).
-    /// A later page that fails ends the list there (`playlistPage`).
+    /// On a first load, a later page that fails ends the list there (`playlistPage`).
     @MainActor private func loadPaged(_ start: () async throws -> (MusicCollection, String?), generation: Int) async throws {
         let (first, token) = try await start()
         guard generation == loadGeneration else { return }
@@ -279,8 +281,11 @@ struct CollectionView: View {
         var next: String? = token
         var seen = Set<String>()
         while c.tracks.count < pageCap, let t = next, seen.insert(t).inserted {
-            guard let (songs, after) = try await YTMClient.shared.playlistPage(t), !songs.isEmpty else { break }
+            // A page that fails fails the reload (the banner says so), rather than swap a
+            // list cut short at that page in for the whole one on screen.
+            let (songs, after) = try await YTMClient.shared.continuePage(t)
             guard generation == loadGeneration else { return }
+            guard !songs.isEmpty else { break }
             let taken: [Track] = capped(songs, have: c.tracks.count)
             c.tracks.append(contentsOf: taken)
             onSongs?(taken)
