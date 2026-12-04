@@ -12,12 +12,15 @@ struct BackdropLook: Equatable {
     /// `vgradient` over its pages, which keeps text readable).
     var shadeTop: Float
     var shadeBottom: Float
+    /// How much the music swells it ("Pulse with the music"): the zoom grows by this times the
+    /// level (0...1, at most 0.5 counted), as the desktop's `scale + level.min(0.5) * k`.
+    var pulse: Float
 
     /// The desktop's pages (`shell::background`): a little less warp and colour than Now
     /// Playing, zoomed in less, and shaded darker toward the bottom.
-    static let page = BackdropLook(intensity: 0.9, saturation: 1.35, scale: 1.12, contrast: 1.0, shadeTop: 0.12, shadeBottom: 0.55)
+    static let page = BackdropLook(intensity: 0.9, saturation: 1.35, scale: 1.12, contrast: 1.0, shadeTop: 0.12, shadeBottom: 0.55, pulse: 0.08)
     /// Now Playing (`nowplaying::backdrop`): that screen lays its own scrim over it.
-    static let nowPlaying = BackdropLook(intensity: 1.0, saturation: 1.5, scale: 1.2, contrast: 1.0, shadeTop: 0, shadeBottom: 0)
+    static let nowPlaying = BackdropLook(intensity: 1.0, saturation: 1.5, scale: 1.2, contrast: 1.0, shadeTop: 0, shadeBottom: 0, pulse: 0.12)
 }
 
 /// The desktop's animated cover background (a port of Kawarp, see src/shader.rs and
@@ -349,7 +352,8 @@ final class BackdropEngine {
         return eased / shown
     }
 
-    func draw(in view: MTKView, dim: Float, animate: Bool, look: BackdropLook) {
+    /// `pulse`: the picture swells with the music (see `PulseMeter`), read here once a frame.
+    func draw(in view: MTKView, dim: Float, animate: Bool, pulse: Bool, look: BackdropLook) {
         guard ready, let pipeline, let queue,
               let drawable = view.currentDrawable, let pass = view.currentRenderPassDescriptor else { return }
         let now = CACurrentMediaTime()
@@ -365,8 +369,14 @@ final class BackdropEngine {
         // (the shade drawn over it counted in).
         let shade: Float = 1 - (look.shadeTop + look.shadeBottom) * 0.5
         let level: Float = dim * Self.readableDim(shown * dim * shade)
+        // "Pulse with the music", as the desktop: zoomed in a little more as the music gets
+        // louder (its `beat_threshold` 0 and `reactive` 1, the defaults).
+        var scale: Float = look.scale
+        if pulse, animate {
+            scale += min(PulseMeter.shared.level(), 0.5) * look.pulse
+        }
         var p = Params(
-            blend: eased, time: clock, intensity: look.intensity, scale: look.scale, saturation: look.saturation,
+            blend: eased, time: clock, intensity: look.intensity, scale: scale, saturation: look.saturation,
             dim: level, contrast: look.contrast, dither: 0.006,
             resX: Float(view.drawableSize.width), resY: Float(view.drawableSize.height),
             shadeTop: look.shadeTop, shadeBottom: look.shadeBottom, texel: 1 / Float(Self.side)
@@ -531,6 +541,8 @@ struct BackdropView: UIViewRepresentable {
     let animate: Bool
     /// Frames a second while it flows.
     let fps: Int
+    /// It swells with the music while it flows.
+    let pulse: Bool
     let look: BackdropLook
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -562,6 +574,7 @@ struct BackdropView: UIViewRepresentable {
     private func update(_ c: Coordinator) {
         c.dim = dim
         c.animate = animate
+        c.pulse = pulse
         c.look = look
     }
 
@@ -583,9 +596,10 @@ struct BackdropView: UIViewRepresentable {
     final class Coordinator: NSObject, MTKViewDelegate {
         var dim: Float = 0.5
         var animate = false
+        var pulse = false
         var look = BackdropLook.page
         func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
-        func draw(in view: MTKView) { BackdropEngine.shared.draw(in: view, dim: dim, animate: animate, look: look) }
+        func draw(in view: MTKView) { BackdropEngine.shared.draw(in: view, dim: dim, animate: animate, pulse: pulse, look: look) }
     }
 }
 
@@ -607,6 +621,8 @@ struct AmbientTint: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("coverBackground") private var coverBackground = true
+    /// Settings › Now Playing › Pulse with the music (the desktop's `reactive_bg`, on by default).
+    @AppStorage("backdropPulse") private var backdropPulse = true
     @State private var visible = true
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
 
@@ -627,10 +643,14 @@ struct AmbientTint: View {
     /// With Reduce Motion the colours stay still (a new cover still fades in).
     private var animate: Bool { player.isPlaying && !reduceMotion }
 
+    /// Swelling with the music: while it flows, and not in Low Power Mode (at its lower frame
+    /// rate the swell would only judder).
+    private var pulse: Bool { backdropPulse && animate && !lowPower }
+
     var body: some View {
         Group {
             if coverBackground, scheme == .dark, BackdropEngine.shared.ready {
-                BackdropView(dim: dim, active: active, animate: animate, fps: lowPower ? 10 : 20, look: onTop ? .nowPlaying : .page)
+                BackdropView(dim: dim, active: active, animate: animate, fps: lowPower ? 10 : 20, pulse: pulse, look: onTop ? .nowPlaying : .page)
             } else {
                 LinearGradient(
                     colors: [theme.ambient.opacity(scheme == .dark ? 0.95 : 0.3), Color(.systemBackground)],

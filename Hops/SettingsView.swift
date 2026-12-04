@@ -13,6 +13,7 @@ struct SettingsView: View {
     @AppStorage("duckLevel") private var duckLevel = 0.4
     @AppStorage("musicGain") private var musicGain = 1.0
     @AppStorage("coverBackground") private var coverBackground = true
+    @AppStorage("backdropPulse") private var backdropPulse = true
     @AppStorage("ambientLight") private var ambientLight = true
     @AppStorage("autoHideControls") private var autoHideControls = true
     @AppStorage("seekKnobAlways") private var seekKnobAlways = false
@@ -112,6 +113,10 @@ struct SettingsView: View {
         SettingsSection("Now Playing") {
             SettingsToggleRow(icon: "sparkles.rectangle.stack.fill", tint: SettingsTint.nowPlaying,
                               title: "Animated cover background", isOn: $coverBackground)
+            SettingsDivider()
+            SettingsToggleRow(icon: "waveform", tint: SettingsTint.nowPlaying,
+                              title: "Pulse with the music",
+                              subtitle: "The animated background swells with the beat.", isOn: $backdropPulse)
             SettingsDivider()
             SettingsToggleRow(icon: "light.max", tint: SettingsTint.nowPlaying,
                               title: "Ambient light", isOn: $ambientLight)

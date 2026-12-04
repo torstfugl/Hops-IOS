@@ -739,6 +739,7 @@ final class PlayerService: ObservableObject {
         if seconds > 0 { player.pause() }
         player.replaceCurrentItem(with: item)
         watchLoad(item)
+        attachPulseTap(item)
         if seconds > 0 || pendingSeek != nil {
             // Going on where the song stopped, or where the user scrubbed while it loaded:
             // wait until the item is ready (a failed one is handled by the status sink above).
@@ -858,6 +859,91 @@ final class PlayerService: ObservableObject {
     }
 
     private func plog(_ text: String) { PlaybackLog.shared.add(text) }
+
+    // MARK: Pulse with the music (the backdrop's level, see Pulse.swift)
+
+    /// The item the level tap was last put on, and the task putting it on (then watching it
+    /// for the log).
+    private weak var pulseItem: AVPlayerItem?
+    private var pulseTask: Task<Void, Never>?
+
+    /// Settings › Now Playing › Pulse with the music (on by default), with the animated
+    /// background it moves: off, nothing is measured.
+    private static var pulseWanted: Bool {
+        let d = UserDefaults.standard
+        let pulse: Bool = d.object(forKey: "backdropPulse") as? Bool ?? true
+        let cover: Bool = d.object(forKey: "coverBackground") as? Bool ?? true
+        return pulse && cover
+    }
+
+    /// Puts the level tap on `item` (just put in the player), the one before it taken off.
+    /// Strictly on the side: it waits until the item is ready to play, so it can never hold up
+    /// the song's start; it only ever sets the item's `audioMix`, only while the item is still
+    /// the player's; and whatever fails (no audio track, as for HLS, or no tap) leaves the
+    /// level at 0, the backdrop as it is without the setting.
+    private func attachPulseTap(_ item: AVPlayerItem) {
+        pulseTask?.cancel()
+        pulseTask = nil
+        PulseMeter.shared.stop()
+        if let old = pulseItem, old !== item { old.audioMix = nil }
+        pulseItem = nil
+        guard Self.pulseWanted else { return }
+        pulseTask = Task { [weak self, weak item] in
+            var ready = false
+            for _ in 0..<120 {
+                guard !Task.isCancelled, let self, let item, self.player.currentItem === item else { return }
+                if item.status == .failed { return }
+                if item.status == .readyToPlay {
+                    ready = true
+                    break
+                }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+            guard ready, !Task.isCancelled, let item else { return }
+            let tracks: [AVAssetTrack]
+            do {
+                tracks = try await item.asset.loadTracks(withMediaType: .audio)
+            } catch {
+                guard !Task.isCancelled, let self, self.player.currentItem === item else { return }
+                self.plog("pulse tap: failed (\(error.localizedDescription))")
+                return
+            }
+            guard !Task.isCancelled, let self, self.player.currentItem === item else { return }
+            guard let track = tracks.first else {
+                self.plog("pulse tap: no audio track")
+                return
+            }
+            let id: Int32 = PulseMeter.shared.begin()
+            guard let mix = PulseTap.audioMix(for: track, id: id) else {
+                PulseMeter.shared.stop()
+                self.plog("pulse tap: failed")
+                return
+            }
+            item.audioMix = mix
+            self.pulseItem = item
+            self.plog("pulse tap: attached")
+            await self.watchPulse(id)
+        }
+    }
+
+    /// For the log, once per song: the first time the tap measures sound, or that it hasn't
+    /// after 10 s of play (and whether it was called at all).
+    private func watchPulse(_ id: Int32) async {
+        var played = 0
+        for _ in 0..<240 {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard !Task.isCancelled, PulseMeter.shared.isActive(id) else { return }
+            if let level = PulseMeter.shared.heard(id) {
+                plog("pulse: first nonzero level (\(String(format: "%.3f", Double(level))))")
+                return
+            }
+            if isPlaying { played += 1 }
+            if played >= 20 {
+                plog("pulse: no level after 10 s of play (\(PulseMeter.shared.diagnosis(id)))")
+                return
+            }
+        }
+    }
 
     private var endCheck: Task<Void, Never>?
     /// The item whose end was last handled, so the safety net and a late notification skip it.
