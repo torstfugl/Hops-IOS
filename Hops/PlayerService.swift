@@ -87,6 +87,8 @@ final class PlayerService: ObservableObject {
     /// The one prefetch for the song playing: which song it fetches, and its task. Cleared when
     /// a song starts, so each song tries each next song once (an error is not tried again).
     private var prefetch: (id: String, task: Task<Void, Never>)?
+    /// When `prefetch` began.
+    private var prefetchAt = Date.distantPast
     /// The song loading now came from `streams`, and has not played yet: if it fails, it is
     /// fetched afresh once (see `retryUncached`) instead of skipped.
     private var startedFromCache = false
@@ -106,8 +108,61 @@ final class PlayerService: ObservableObject {
     /// The sleep timer pauses when the song playing ends, instead of going on to the next.
     @Published private(set) var sleepAtEnd = false
     private var sleepTask: Task<Void, Never>?
-    /// The player's volume before a sleep fade began: put back once it is over or cancelled.
-    private var sleepFadeVolume: Float?
+    /// A sleep fade is running: `sleepFade` goes from 1 down to 0, and is put back to 1 once
+    /// it is over or cancelled.
+    private var sleepFading = false
+
+    // Volume: the player's volume is always `musicGain * duckGain * sleepFade` (see `applyVolume`).
+    /// Settings › Playback › Music level: a ceiling on Hops' own volume.
+    private var musicGain: Float = PlayerService.storedMusicGain
+    /// Lowered to Settings' "Music volume while other audio plays" while another app plays
+    /// alongside Hops ("Play together"); 1 otherwise. Ramped, never jumped, while audible.
+    private var duckGain: Float = 1
+    /// Where `duckGain` is going (the ramp's end).
+    private var duckTarget: Float = 1
+    private var duckRamp: Task<Void, Never>?
+    /// Checks every 1.5 s whether another app plays (iOS posts nothing when a mixable one starts).
+    private var duckPoll: Task<Void, Never>?
+    /// Whether Hops is lowered for another app's audio now (for the log).
+    private var duckedForOthers = false
+    /// The audio mode and duck level `defaultsChanged` last saw.
+    private var seenAudioMode: String?
+    private var seenDuckLevel: Float?
+    private var volumeLogTask: Task<Void, Never>?
+    /// The sleep timer's fade: 1, or going down to 0 over its last seconds.
+    private var sleepFade: Float = 1
+
+    // Timing, for the playback log (Settings › Developer).
+    /// When the song loading now was asked for, and how (resolve, cached, file, HLS fallback).
+    private var loadMark: (at: Date, kind: String)?
+    /// The seek in flight or waiting to play again: its token, where from and to, whether the
+    /// target was already loaded, when it was asked for and when AVPlayer finished it.
+    private var seekMark: SeekMark?
+    private struct SeekMark {
+        let token: Int
+        let from: Double
+        let to: Double
+        let inBuffer: String
+        let at: Date
+        var done: Date?
+    }
+    private var seekToken = 0
+    /// A seek not finished yet (its token): the periodic observer leaves the position shown alone.
+    private var seekInFlight: Int?
+    /// When the last seek was asked for (see `watchStall`).
+    private var lastSeekAt: Date?
+    /// Since when the player waits for data while music is wanted.
+    private var waitingSince: Date?
+    /// Network errors logged for the current item (a few at most).
+    private var netErrorsLogged = 0
+    private var seekNudge: Task<Void, Never>?
+    /// The player waits for data while music is wanted (shown after 0.4 s, so a short wait
+    /// doesn't flash a spinner): the seek bar shows it is loading, not frozen.
+    @Published private(set) var isBuffering = false
+    private var bufferingTask: Task<Void, Never>?
+    /// The song just started has not played yet: autoplay's top-up waits for it to play, so
+    /// its fetch doesn't compete with the song's own load.
+    private var radioTopUpDue = false
 
     /// The song and position restored from the last launch, not loaded yet: Play loads it
     /// from there. Cleared by any `start`.
@@ -122,6 +177,9 @@ final class PlayerService: ObservableObject {
         observeSystem()
         observeSession()
         Self.installRemoteCommands(self)
+        seenAudioMode = Self.audioMode
+        seenDuckLevel = Self.duckLevel
+        applyVolume()
     }
 
     // MARK: Queue control
@@ -297,12 +355,20 @@ final class PlayerService: ObservableObject {
     }
 
     /// Changes `wantsPlayback` only when it differs, so the views redraw only on a real change.
+    /// Also starts or stops watching for other apps' audio (see `updateDuckPolling`).
     private func setWantsPlayback(_ on: Bool) {
-        if wantsPlayback != on { wantsPlayback = on }
+        guard wantsPlayback != on else { return }
+        wantsPlayback = on
+        updateDuckPolling()
+        updateBuffering()
     }
 
     func pause() {
         plog("pause (was wanting \(wantsPlayback))")
+        loadMark = nil
+        seekMark = nil
+        seekNudge?.cancel()
+        seekNudge = nil
         setWantsPlayback(false)
         resumeAfterInterruption = false
         player.pause()
@@ -321,29 +387,119 @@ final class PlayerService: ObservableObject {
         if position > 3 || index == 0 { seek(to: 0) } else { start(index: index - 1) }
     }
 
-    func seek(to seconds: Double) {
+    /// How far a seek that need not be exact may land from its target. AAC needs no long run
+    /// of decoding before a frame, but a little room lets AVPlayer land on what it has (an
+    /// HLS segment's start, a buffered sample) instead of insisting on the exact frame.
+    private static let scrubTolerance = CMTime(seconds: 0.4, preferredTimescale: 600)
+
+    /// Seeks to `seconds`. `precise` (the default, for a tapped lyric line) lands on the exact
+    /// time; the seek bar, the lock screen and VoiceOver pass false (see `scrubTolerance`).
+    func seek(to seconds: Double, precise: Bool = true) {
+        let target = seconds.isFinite ? max(0, seconds) : 0
         // Show the new position at once, so the seek bar doesn't jump back while AVPlayer seeks.
-        position = max(0, seconds)
-        clock.position = max(0, seconds)
+        position = target
+        clock.position = target
         // AVFoundation can throw when seeking an item that isn't ready (or has failed). While
         // the song loads, the seek waits for it (begin or the status sink applies it).
-        guard player.currentItem?.status == .readyToPlay, !itemPending else {
+        guard let item = player.currentItem, item.status == .readyToPlay, !itemPending else {
             if current != nil {
-                pendingSeek = max(0, seconds)
+                pendingSeek = target
                 // The restored song, not loaded yet: Play loads it from here.
-                if let r = restored { restored = (id: r.id, at: max(0, seconds)) }
+                if let r = restored { restored = (id: r.id, at: target) }
                 updateNowPlayingTiming()
             }
             return
         }
         pendingSeek = nil
-        let t = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
-        player.seek(to: t, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+        let was = player.currentTime().seconds
+        let inBuffer = Self.bufferNote(item, at: target)
+        seekToken += 1
+        let token = seekToken
+        seekInFlight = token
+        lastSeekAt = Date()
+        seekMark = SeekMark(token: token, from: was.isFinite ? was : 0, to: target, inBuffer: inBuffer, at: Date(), done: nil)
+        let t = CMTime(seconds: target, preferredTimescale: 600)
+        let tolerance: CMTime = precise ? .zero : Self.scrubTolerance
+        player.seek(to: t, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] finished in
             Task { @MainActor in
-                self?.position = seconds
-                self?.clock.position = seconds
-                self?.updateNowPlayingTiming()
+                guard let self else { return }
+                if self.seekInFlight == token { self.seekInFlight = nil }
+                // A later seek (or a new song) took over: its own completion sets the position.
+                guard finished, self.seekToken == token else { return }
+                self.position = target
+                self.clock.position = target
+                self.updateNowPlayingTiming()
+                self.seekDone(token: token, item: item)
             }
+        }
+    }
+
+    /// A seek finished: logged now if it plays on (or isn't meant to play), else once it plays.
+    private func seekDone(token: Int, item: AVPlayerItem) {
+        guard var mark = seekMark, mark.token == token else { return }
+        mark.done = Date()
+        if !wantsPlayback || player.timeControlStatus == .playing {
+            plog(seekLine(mark, playingAt: wantsPlayback ? Date() : nil))
+            seekMark = nil
+        } else {
+            seekMark = mark
+            nudgeAfterSeek(item)
+        }
+    }
+
+    private func seekLine(_ m: SeekMark, playingAt: Date?) -> String {
+        var line = "seek \(Int(m.from))→\(Int(m.to))s \(m.inBuffer)"
+        if let done = m.done { line += ", seeked \(Self.ms(since: m.at, to: done))ms" }
+        if let playing = playingAt { line += ", playing \(Self.ms(since: m.at, to: playing))ms" }
+        return line
+    }
+
+    private static func ms(since start: Date, to end: Date = Date()) -> Int {
+        Int((end.timeIntervalSince(start) * 1000).rounded())
+    }
+
+    /// For the log: whether `t` lies in what the item has loaded, and what that is
+    /// ("in buffer (0-58s)", "not in buffer (0-58s)").
+    private static func bufferNote(_ item: AVPlayerItem, at t: Double) -> String {
+        var parts: [String] = []
+        for value in item.loadedTimeRanges.prefix(3) {
+            let r = value.timeRangeValue
+            let s = r.start.seconds, e = r.end.seconds
+            if s.isFinite, e.isFinite { parts.append("\(Int(s))-\(Int(e))s") }
+        }
+        let inside: Bool = bufferedAhead(item, at: t) != nil
+        let ranges = parts.isEmpty ? "nothing" : parts.joined(separator: ",")
+        return "\(inside ? "in" : "not in") buffer (\(ranges))"
+    }
+
+    /// Seconds loaded past `t`, when `t` lies in a loaded range; nil when it doesn't.
+    private static func bufferedAhead(_ item: AVPlayerItem, at t: Double) -> Double? {
+        for value in item.loadedTimeRanges {
+            let r = value.timeRangeValue
+            let s = r.start.seconds, e = r.end.seconds
+            if s.isFinite, e.isFinite, t >= s - 0.25, t < e { return e - t }
+        }
+        return nil
+    }
+
+    /// After a seek AVPlayer can sit waiting "to minimize stalls" with plenty already loaded
+    /// past the target (it judges the network afresh after each new range request). With 4 s
+    /// or more loaded there and still waiting 1.2 s on, it plays from what it has; if the data
+    /// then runs out it simply waits again (and `watchStall` watches that as ever).
+    private func nudgeAfterSeek(_ item: AVPlayerItem) {
+        seekNudge?.cancel()
+        seekNudge = Task { [weak self, weak item] in
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard let self, let item, !Task.isCancelled else { return }
+            self.seekNudge = nil
+            guard self.wantsPlayback, !self.itemPending, !self.isLoading,
+                  self.player.currentItem === item, item.status == .readyToPlay,
+                  self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+                  self.player.reasonForWaitingToPlay == AVPlayer.WaitingReason.toMinimizeStalls else { return }
+            let t = self.player.currentTime().seconds
+            guard t.isFinite, let ahead = Self.bufferedAhead(item, at: t), ahead >= 4 else { return }
+            self.plog("seek: \(Int(ahead))s loaded but AVPlayer still waiting: playing now")
+            self.player.playImmediately(atRate: 1)
         }
     }
 
@@ -375,6 +531,9 @@ final class PlayerService: ObservableObject {
         holdBackground()
         update(\.isLoading, true)
         update(\.errorMessage, nil)
+        updateBuffering()
+        seekMark = nil
+        waitingSince = nil
         pendingSeek = nil
         itemPending = true
         position = 0
@@ -391,9 +550,15 @@ final class PlayerService: ObservableObject {
         let track = queue[i]
         remember(track)
         // The last song's prefetch is over: a stale one mustn't run on (its result would only
-        // ever be stored under its own song's id, never used for another).
-        prefetch?.task.cancel()
+        // ever be stored under its own song's id, never used for another). One still fetching
+        // this very song is waited for instead of fetching it a second time.
+        // (Only a fetch begun lately: one running for long is stuck, and a fresh one is better.)
+        let recent: Bool = Date().timeIntervalSince(prefetchAt) < 8
+        let inflight: Task<Void, Never>? = recent && prefetch?.id == track.id ? prefetch?.task : nil
+        if inflight == nil { prefetch?.task.cancel() }
         prefetch = nil
+        // Autoplay's top-up waits until this song plays (see the player's status sink).
+        radioTopUpDue = true
         // Downloaded: played from the file, with no network call at all. Nothing of a stream
         // is left from the song before (`currentStream`, `usingProgressive`), so no fallback
         // meant for a stream can act on the file. The load goes through `loadTask` and `begin`
@@ -406,36 +571,51 @@ final class PlayerService: ObservableObject {
             currentStream = nil
             usingProgressive = false
             startedFromCache = false
+            loadMark = (at: Date(), kind: "file")
+            if let inflight { inflight.cancel() }
             update(\.duration, Self.settle(list: listDuration(track), stream: nil, item: nil, fallback: duration))
             loadTask = Task { [weak self] in
                 guard let self, !Task.isCancelled, self.current?.id == track.id else { return }
                 await self.begin(url: local, progressive: false, from: 0)
             }
-            topUpRadioIfNeeded()
             return
         }
         playingLocal = false
         // Prefetched (or played lately): no network call before the song starts.
         let cached = cachedStream(track.id)
         startedFromCache = cached != nil
+        loadMark = (at: Date(), kind: cached != nil ? "cached" : (inflight != nil ? "prefetching" : "resolve"))
         loadTask = Task { [weak self] in
             do {
                 let stream: ResolvedStream
+                var resolveMs: Int? = nil
                 if let cached {
                     stream = cached
                 } else {
-                    stream = try await YTMClient.shared.resolve(track.id)
+                    let asked = Date()
+                    // The prefetch already on its way for this song: its answer, if it brings one.
+                    if let inflight { await inflight.value }
+                    try Task.checkCancellation()
+                    if inflight != nil, let fetched = self?.cachedStream(track.id) {
+                        stream = fetched
+                    } else {
+                        stream = try await YTMClient.shared.resolve(track.id)
+                    }
+                    resolveMs = Self.ms(since: asked)
                 }
                 try Task.checkCancellation()
                 guard let self, self.current?.id == track.id else { return }
+                if let resolveMs { self.plog("resolved in \(resolveMs)ms\(inflight != nil ? " (waited for prefetch)" : "")") }
                 if cached == nil { self.keepStream(stream, for: track.id) }
                 self.currentStream = stream
                 self.update(\.duration, Self.settle(list: track.duration, stream: stream.duration, item: nil, fallback: self.duration))
                 if let url = stream.progressive {
                     await self.begin(url: url, progressive: true, from: 0)
                 } else if let manifest = stream.hlsManifest {
+                    let asked = Date()
                     let hls = try await YTMClient.shared.hlsAudioPlaylist(manifest)
                     try Task.checkCancellation()
+                    self.plog("no progressive stream: HLS playlist in \(Self.ms(since: asked))ms")
                     await self.begin(url: hls, progressive: false, from: 0)
                 }
             } catch {
@@ -446,7 +626,6 @@ final class PlayerService: ObservableObject {
                 self.failed(error)
             }
         }
-        topUpRadioIfNeeded()
     }
 
     /// The list's length of `track`; for a downloaded song without one, its download's.
@@ -496,8 +675,10 @@ final class PlayerService: ObservableObject {
                 switch status {
                 case .readyToPlay:
                     self.update(\.isLoading, false)
+                    self.updateBuffering()
                     let d = item.duration.seconds
-                    self.plog("ready: player says \(d.isFinite ? Int(d) : -1)s, list \(Int(self.current?.duration ?? 0))s, stream \(Int(self.currentStream?.duration ?? 0))s")
+                    let took: String = self.loadMark.map { " +\(Self.ms(since: $0.at))ms" } ?? ""
+                    self.plog("ready\(took): player says \(d.isFinite ? Int(d) : -1)s, list \(Int(self.current?.duration ?? 0))s, stream \(Int(self.currentStream?.duration ?? 0))s")
                     self.update(\.duration, Self.settle(list: self.listDuration(self.current), stream: self.currentStream?.duration, item: d.isFinite ? d : nil, fallback: self.duration))
                     self.updateNowPlayingInfo()
                     self.watchStall()
@@ -530,7 +711,20 @@ final class PlayerService: ObservableObject {
                 self.itemFailed(error ?? PlaybackError.noStream)
             }
         })
+        // For the log: the network's answers AVPlayer didn't like (an HTTP 403 on a range
+        // request past the first MiB, a dropped connection), the first few per song.
+        itemNotes.append(nc.addObserver(forName: .AVPlayerItemNewErrorLogEntry, object: item, queue: .main) { [weak self, weak item] _ in
+            Task { @MainActor in
+                guard let self, let item, self.player.currentItem === item, self.netErrorsLogged < 4,
+                      let event = item.errorLog()?.events.last else { return }
+                self.netErrorsLogged += 1
+                let comment: String = event.errorComment.map { ": " + String($0.prefix(80)) } ?? ""
+                self.plog("net error \(event.errorStatusCode) \(event.errorDomain)\(comment) at \(Int(self.position))s")
+            }
+        })
 
+        netErrorsLogged = 0
+        var startedAt = 0.0
         // The HLS fallback goes on mid-song: nothing may play from its start meanwhile.
         if seconds > 0 { player.pause() }
         player.replaceCurrentItem(with: item)
@@ -554,8 +748,14 @@ final class PlayerService: ObservableObject {
             }
             if target > 0 {
                 // A seek that doesn't finish (interrupted by the user's own) just plays from there.
-                _ = await player.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+                // Within `scrubTolerance` of the target (the default tolerance may land an HLS
+                // fallback seconds away, at a segment's start).
+                let asked = Date()
+                let tolerance = Self.scrubTolerance
+                _ = await player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: tolerance, toleranceAfter: tolerance)
                 guard !Task.isCancelled else { return }
+                plog("load seek to \(Int(target))s: \(Self.ms(since: asked))ms")
+                startedAt = target
             }
         }
         guard !Task.isCancelled else { return }
@@ -566,9 +766,17 @@ final class PlayerService: ObservableObject {
             seek(to: late)
         }
         // Paused while it loaded (from the lock screen, say): it stays paused, ready to play.
-        guard wantsPlayback else { saveSession(); releaseBackground(); return }
+        guard wantsPlayback else {
+            loadMark = nil
+            saveSession()
+            releaseBackground()
+            return
+        }
         activateSession()
         player.play()
+        // Started part way in (a restored song, the HLS fallback): AVPlayer may wait there
+        // with enough loaded, as after any seek.
+        if startedAt > 0 { nudgeAfterSeek(item) }
     }
 
     /// The progressive URL died (some networks cut it off after 1 MiB): continue on HLS.
@@ -580,6 +788,8 @@ final class PlayerService: ObservableObject {
         }
         usingProgressive = false
         update(\.isLoading, true)
+        loadMark = (at: Date(), kind: "HLS fallback")
+        seekMark = nil
         // The dead item stays in the player until HLS replaces it: it mustn't play meanwhile.
         player.pause()
         itemPending = true
@@ -821,6 +1031,10 @@ final class PlayerService: ObservableObject {
         stallTask = nil
         loadWatch?.cancel()
         loadWatch = nil
+        seekNudge?.cancel()
+        seekNudge = nil
+        // A seek of the old item finishes (unfinished) on its own; the position is the new one's.
+        seekInFlight = nil
     }
 
     /// A stream that stops coming (cut off, a dead connection) can leave AVPlayer waiting for
@@ -835,7 +1049,12 @@ final class PlayerService: ObservableObject {
         // Not suspended while it waits with the screen locked.
         holdBackground()
         let before = Self.loadProgress(item)
-        let grace: UInt64 = duration > 0 && position >= duration - 3 ? 3 : 12
+        // Right after a seek on the progressive stream, a range request that brings nothing
+        // (networks that cut these URLs off past the first MiB) goes over to HLS after 6 s, not
+        // 12: data still arriving makes it wait again as ever, and HLS goes on from here.
+        let afterSeek: Bool = usingProgressive && currentStream?.hlsManifest != nil
+            && (lastSeekAt.map { Date().timeIntervalSince($0) < 8 } ?? false)
+        let grace: UInt64 = duration > 0 && position >= duration - 3 ? 3 : (afterSeek ? 6 : 12)
         stallTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: grace * 1_000_000_000)
             // Still loading (the first time, or HLS taking over) is the load's to settle.
@@ -958,7 +1177,9 @@ final class PlayerService: ObservableObject {
     private func prefetchNextIfNeeded() {
         guard wantsPlayback, isPlaying, !itemPending, !isLoading, failuresInARow == 0,
               let next = upcomingTrack() else { return }
-        let lead = duration > 0 ? min(10, duration / 2) : 10
+        // 5 s in: late enough that a quick skip fetches nothing, early enough that a Next
+        // a little later finds the song ready (a fetch still running is waited for, see `start`).
+        let lead = duration > 0 ? min(5, duration / 2) : 5
         guard position >= lead else { return }
         // Fresh enough to still be when this song ends (with a margin).
         let remaining = max(0, duration - position)
@@ -978,6 +1199,7 @@ final class PlayerService: ObservableObject {
             self.keepStream(stream, for: id)
         }
         prefetch = (id: id, task: task)
+        prefetchAt = Date()
     }
 
     // MARK: Session kept across launches
@@ -1141,7 +1363,7 @@ final class PlayerService: ObservableObject {
     }
 
     func cancelSleepTimer() {
-        let active = sleepDeadline != nil || sleepAtEnd || sleepFadeVolume != nil
+        let active = sleepDeadline != nil || sleepAtEnd || sleepFading
         sleepTask?.cancel()
         sleepTask = nil
         restoreSleepVolume()
@@ -1167,13 +1389,14 @@ final class PlayerService: ObservableObject {
             return
         }
         plog("sleep timer fired: fading out")
-        let volume = player.volume
-        sleepFadeVolume = volume
+        // A multiplier of its own on top of the music level and any lowering for another
+        // app (see `applyVolume`), so putting it back restores those, not full volume.
+        sleepFading = true
         let steps = 15
         for step in 1...steps {
             try? await Task.sleep(nanoseconds: 200_000_000)
             // Cancelled (cancelSleepTimer has put the volume back already).
-            if Task.isCancelled || sleepFadeVolume == nil { return }
+            if Task.isCancelled || !sleepFading { return }
             // Paused meanwhile (by the user, a call): leave it so.
             if !wantsPlayback {
                 restoreSleepVolume()
@@ -1181,7 +1404,8 @@ final class PlayerService: ObservableObject {
                 plog("sleep timer: paused during the fade")
                 return
             }
-            player.volume = volume * Float(steps - step) / Float(steps)
+            sleepFade = Float(steps - step) / Float(steps)
+            applyVolume()
         }
         pause()
         restoreSleepVolume()
@@ -1189,9 +1413,10 @@ final class PlayerService: ObservableObject {
     }
 
     private func restoreSleepVolume() {
-        guard let v = sleepFadeVolume else { return }
-        sleepFadeVolume = nil
-        player.volume = v
+        guard sleepFading || sleepFade != 1 else { return }
+        sleepFading = false
+        sleepFade = 1
+        applyVolume()
     }
 
     // MARK: Recently played
@@ -1260,8 +1485,18 @@ final class PlayerService: ObservableObject {
                     // A stored stream that plays has proved good (see `retryUncached`).
                     self.startedFromCache = false
                     self.releaseBackground()
+                    // Autoplay's top-up, held back while the song loaded (see `start`).
+                    if self.radioTopUpDue {
+                        self.radioTopUpDue = false
+                        self.topUpRadioIfNeeded()
+                    }
+                    // Playing: lowered at once if another app plays (see `checkOtherAudio`).
+                    self.checkOtherAudio()
                 }
-                if status != .playing { self.plog("player \(status == .paused ? "paused" : "waiting") at \(Int(self.position))/\(Int(self.duration)) wants \(self.wantsPlayback)") }
+                if status == .paused { self.plog("player paused at \(Int(self.position))/\(Int(self.duration)) wants \(self.wantsPlayback)") }
+                if status == .waitingToPlayAtSpecifiedRate { self.plog("player waiting (\(self.waitingReason)) at \(Int(self.position))/\(Int(self.duration)) wants \(self.wantsPlayback)") }
+                self.noteTiming(status)
+                self.updateBuffering()
                 self.updateNowPlayingTiming()
                 self.watchStall()
                 self.scheduleEndCheck()
@@ -1270,13 +1505,73 @@ final class PlayerService: ObservableObject {
 
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] time in
             Task { @MainActor in
-                // Nothing loaded yet for the restored song: its saved position stays shown.
+                // Nothing loaded yet for the restored song: its saved position stays shown. While
+                // a seek runs the target stays shown (the old time mustn't flash back).
                 guard let self, !self.itemPending, self.restored == nil, time.seconds.isFinite else { return }
+                if self.seekInFlight != nil {
+                    // A seek never reported back (it always should): don't freeze the position for it.
+                    guard let asked = self.lastSeekAt, Date().timeIntervalSince(asked) > 5 else { return }
+                    self.seekInFlight = nil
+                }
                 self.position = time.seconds
                 self.clock.position = time.seconds
                 self.prefetchNextIfNeeded()
                 self.endIfStreamEnded(at: time.seconds)
                 if self.isPlaying, Date().timeIntervalSince(self.positionSavedAt) >= 15 { self.savePosition() }
+            }
+        }
+    }
+
+    /// Why the player waits, in a word (for the log).
+    private var waitingReason: String {
+        guard let reason = player.reasonForWaitingToPlay else { return "no reason" }
+        if reason == AVPlayer.WaitingReason.toMinimizeStalls { return "buffering" }
+        if reason == AVPlayer.WaitingReason.evaluatingBufferingRate { return "judging network" }
+        if reason == AVPlayer.WaitingReason.noItemToPlay { return "no item" }
+        return reason.rawValue
+    }
+
+    /// Logs how long the song took to first play, a seek to play again, and a wait for data
+    /// to end, as the player's state changes. One line each, never per tick.
+    private func noteTiming(_ status: AVPlayer.TimeControlStatus) {
+        switch status {
+        case .playing:
+            let now = Date()
+            if let mark = loadMark {
+                plog("first play +\(Self.ms(since: mark.at, to: now))ms (\(mark.kind))")
+                loadMark = nil
+            } else if let mark = seekMark, mark.done != nil {
+                plog(seekLine(mark, playingAt: now))
+                seekMark = nil
+            } else if let since = waitingSince {
+                let waited = Self.ms(since: since, to: now)
+                if waited >= 200 { plog("waited \(waited)ms for data") }
+            }
+            waitingSince = nil
+        case .waitingToPlayAtSpecifiedRate:
+            if waitingSince == nil, wantsPlayback { waitingSince = Date() }
+        default:
+            waitingSince = nil
+        }
+    }
+
+    /// Shows `isBuffering` once the player has waited 0.4 s for data while music is wanted
+    /// (not while a song loads: the play button has its own spinner then).
+    private func updateBuffering() {
+        let waiting: Bool = wantsPlayback && !isLoading && player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        guard waiting else {
+            bufferingTask?.cancel()
+            bufferingTask = nil
+            update(\.isBuffering, false)
+            return
+        }
+        guard !isBuffering, bufferingTask == nil else { return }
+        bufferingTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.bufferingTask = nil
+            if self.wantsPlayback, !self.isLoading, self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+                self.update(\.isBuffering, true)
             }
         }
     }
@@ -1294,7 +1589,131 @@ final class PlayerService: ObservableObject {
     private func configureAudioSession() {
         applyAudioMode()
         NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.applyAudioMode() }
+            Task { @MainActor in self?.defaultsChanged() }
+        }
+    }
+
+    /// Any UserDefaults write (Settings, but also the log and the saved position): applies
+    /// what changed of the audio settings, and only that.
+    private func defaultsChanged() {
+        applyAudioMode()
+        var changed = false
+        let gain = Self.storedMusicGain
+        if gain != musicGain {
+            musicGain = gain
+            applyVolume()
+            changed = true
+        }
+        let mode = Self.audioMode
+        let level = Self.duckLevel
+        if mode != seenAudioMode || level != seenDuckLevel {
+            if level != seenDuckLevel { changed = true }
+            seenAudioMode = mode
+            seenDuckLevel = level
+            // Out of "Play together": back to full at once (if lowered); a new level: to it.
+            updateDuckPolling()
+        }
+        if changed { logVolumeSoon() }
+    }
+
+    /// Logs the volume settings once a slider has rested for a second (not every step).
+    private func logVolumeSoon() {
+        volumeLogTask?.cancel()
+        volumeLogTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.volumeLogTask = nil
+            self.plog("volume: music level \(Self.percent(self.musicGain)), while others play \(Self.percent(Self.duckLevel))")
+        }
+    }
+
+    private static func percent(_ v: Float) -> String { "\(Int((v * 100).rounded()))%" }
+
+    // MARK: Volume: music level, other apps' audio, sleep fade
+
+    /// Settings › Playback › Music level (0.3...1, 1 by default).
+    private nonisolated static var storedMusicGain: Float {
+        let v = UserDefaults.standard.object(forKey: "musicGain") as? Double ?? 1
+        return Float(v.isFinite ? min(1, max(0.3, v)) : 1)
+    }
+
+    /// Settings › Playback › Music volume while other audio plays (0.1...1, 0.4 by default).
+    private nonisolated static var duckLevel: Float {
+        let v = UserDefaults.standard.object(forKey: "duckLevel") as? Double ?? 0.4
+        return Float(v.isFinite ? min(1, max(0.1, v)) : 0.4)
+    }
+
+    /// The one place the player's volume is set.
+    private func applyVolume() {
+        let v = max(0, min(1, musicGain * duckGain * sleepFade))
+        if player.volume != v { player.volume = v }
+    }
+
+    /// With "Play together", watches for another app playing alongside while music is wanted
+    /// (every 1.5 s: iOS posts nothing when a mixable app starts); otherwise stops, and the
+    /// lowering goes (see `checkOtherAudio`).
+    private func updateDuckPolling() {
+        let watch: Bool = wantsPlayback && Self.audioMode == "mix"
+        if watch, duckPoll == nil {
+            duckPoll = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    if Task.isCancelled { return }
+                    guard let self else { return }
+                    self.checkOtherAudio()
+                }
+            }
+        } else if !watch, let poll = duckPoll {
+            poll.cancel()
+            duckPoll = nil
+        }
+        checkOtherAudio()
+    }
+
+    /// Lowers Hops to the duck level while another app plays alongside it ("Play together",
+    /// music wanted), and puts it back otherwise: ramped (down in 0.5 s, up in 0.8 s) while
+    /// Hops is heard, at once while it is silent (so a song never starts loud, then drops).
+    private func checkOtherAudio() {
+        let lower: Bool = wantsPlayback && Self.audioMode == "mix" && AVAudioSession.sharedInstance().isOtherAudioPlaying
+        let target: Float = lower ? Self.duckLevel : 1
+        if lower != duckedForOthers {
+            duckedForOthers = lower
+            plog(lower ? "other audio playing: music to \(Self.percent(target))" : "music back to full (no other audio, or not playing)")
+        }
+        guard abs(target - duckTarget) > 0.001 else { return }
+        // Still playing as a pause comes in counts as heard: the rise back up is a ramp then too
+        // (on a player that stops a moment later, so nothing of it is heard).
+        let audible: Bool = player.timeControlStatus == .playing
+        rampDuck(to: target, over: audible ? (target < duckGain ? 0.5 : 0.8) : 0)
+    }
+
+    private func rampDuck(to target: Float, over seconds: Double) {
+        duckRamp?.cancel()
+        duckRamp = nil
+        duckTarget = target
+        let from = duckGain
+        let steps = Int((seconds / 0.04).rounded())
+        guard steps > 1, abs(from - target) > 0.001 else {
+            duckGain = target
+            applyVolume()
+            return
+        }
+        duckRamp = Task { [weak self] in
+            for step in 1...steps {
+                try? await Task.sleep(nanoseconds: 40_000_000)
+                if Task.isCancelled { return }
+                guard let self else { return }
+                // Eased, so the change is heard as a smooth fade rather than steps.
+                let x = Float(step) / Float(steps)
+                let eased = x * x * (3 - 2 * x)
+                self.duckGain = from + (target - from) * eased
+                self.applyVolume()
+            }
+            if Task.isCancelled { return }
+            guard let self else { return }
+            self.duckGain = target
+            self.applyVolume()
+            self.duckRamp = nil
         }
     }
 
@@ -1370,6 +1789,19 @@ final class PlayerService: ObservableObject {
                 if let raw, AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable { PlaybackLog.shared.add("output device removed: paused"); self?.pause() }
             }
         }
+        // Moments another app's audio may have started or stopped: look again at once, rather
+        // than at the next 1.5 s check.
+        let otherAudioMoments: [Notification.Name] = [
+            AVAudioSession.routeChangeNotification,
+            AVAudioSession.interruptionNotification,
+            AVAudioSession.silenceSecondaryAudioHintNotification,
+            UIApplication.willEnterForegroundNotification,
+        ]
+        for name in otherAudioMoments {
+            nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.checkOtherAudio() }
+            }
+        }
     }
 
     // MARK: Lock screen / Control Center
@@ -1384,7 +1816,7 @@ final class PlayerService: ObservableObject {
         c.changePlaybackPositionCommand.addTarget { [weak player] event in
             guard let e = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
             let t = e.positionTime
-            Task { @MainActor in player?.seek(to: t) }
+            Task { @MainActor in player?.seek(to: t, precise: false) }
             return .success
         }
     }
