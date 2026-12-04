@@ -385,8 +385,8 @@ enum LyricsService {
             URLQueryItem(name: "v", value: q.videoId),
             URLQueryItem(name: "song", value: q.title),
             URLQueryItem(name: "artist", value: q.artist),
-            URLQueryItem(name: "duration", value: String(q.primarySeconds)),
         ]
+        if q.primarySeconds > 0 { items.append(URLQueryItem(name: "duration", value: String(q.primarySeconds))) }
         if let a = q.album { items.append(URLQueryItem(name: "album", value: a)) }
         c.queryItems = items
         c.percentEncodedQuery = plusEncoded(c.percentEncodedQuery)

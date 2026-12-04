@@ -57,7 +57,8 @@ final class LyricsModel: ObservableObject {
                 return
             }
             if !result.failed {
-                Self.rememberMissing(track.id)
+                // A search without a length is less sure (Unison matches by it): not kept.
+                if durations.contains(where: { $0.isFinite && $0 > 0 }) { Self.rememberMissing(track.id) }
                 state = .none
                 return
             }
@@ -82,7 +83,7 @@ final class LyricsModel: ObservableObject {
     /// One line in the playback log: which source answered, and what each one said.
     private func logSearch(_ track: Track, durations: [Double], result: LyricsSearch, attempt: Int) {
         let title = track.title.count > 40 ? String(track.title.prefix(40)) + "…" : track.title
-        let lengths = durations.filter { $0 > 0 }.map { "\(Int($0.rounded()))" }.joined(separator: "/")
+        let lengths = durations.filter { $0.isFinite && $0 > 0 }.map { "\(Int($0.rounded()))" }.joined(separator: "/")
         let outcome: String
         if let b = result.best {
             outcome = "\(b.source) \(b.sync == .word ? "word" : (b.sync == .line ? "line" : "plain"))"
@@ -110,7 +111,7 @@ struct LyricsView: View {
                 // without one finds nothing on LRCLib and would remember the song as having none.
                 let length = t.duration ?? player.duration
                 guard length > 0 else {
-                    if lengthStalled { await model.giveUp() } else { await model.waitForDuration() }
+                    if lengthStalled { await model.load(t, duration: 0) } else { await model.waitForDuration() }
                     return
                 }
                 await model.load(t, duration: length)

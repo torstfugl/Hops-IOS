@@ -28,6 +28,8 @@ struct LyricsQuery {
     let split: NamePair?
     /// Lengths (seconds) the song might have, the most trusted first, each once.
     let durations: [Int]
+    /// The list's length (trusted, never AVPlayer's doubled figure), when the list shows one.
+    let listSeconds: Int?
 
     var mainArtist: String { artists.first ?? fullArtist }
     var primarySeconds: Int { durations.first ?? 0 }
@@ -43,6 +45,7 @@ struct LyricsQuery {
             if !secs.contains(s) { secs.append(s) }
         }
         durations = secs
+        if let d = t.duration, d.isFinite, d > 0 { listSeconds = Int(d.rounded()) } else { listSeconds = nil }
         let credited = LyricsNames.artists(t.artist)
         artists = credited
         fullArtist = LyricsNames.cleanArtist(t.artist)
@@ -102,7 +105,9 @@ struct LyricsQuery {
         for d in durations {
             let ds = Double(d)
             best = min(best, abs(hit - ds))
-            if ds > hit * 1.8 { best = min(best, abs(hit * 2 - ds)) }
+            // Only for the player's figure: the list's length is the song's, and a record half
+            // as long is another cut (a short edit), not the same one.
+            if d != listSeconds, ds > hit * 1.8 { best = min(best, abs(hit * 2 - ds)) }
         }
         return best
     }
