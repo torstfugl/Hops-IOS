@@ -739,7 +739,8 @@ final class PlayerService: ObservableObject {
         if seconds > 0 { player.pause() }
         player.replaceCurrentItem(with: item)
         watchLoad(item)
-        attachPulseTap(item)
+        // An HLS stream's asset has no tracks to tap: left alone (no track loading on it at all).
+        attachPulseTap(item, tappable: progressive || url.isFileURL)
         if seconds > 0 || pendingSeek != nil {
             // Going on where the song stopped, or where the user scrubbed while it loaded:
             // wait until the item is ready (a failed one is handled by the status sink above).
@@ -873,7 +874,9 @@ final class PlayerService: ObservableObject {
         let d = UserDefaults.standard
         let pulse: Bool = d.object(forKey: "backdropPulse") as? Bool ?? true
         let cover: Bool = d.object(forKey: "coverBackground") as? Bool ?? true
-        return pulse && cover
+        // Never shown with Reduce Motion or in Low Power Mode (see `AmbientTint.pulse`).
+        let still: Bool = UIAccessibility.isReduceMotionEnabled || ProcessInfo.processInfo.isLowPowerModeEnabled
+        return pulse && cover && !still
     }
 
     /// Puts the level tap on `item` (just put in the player), the one before it taken off.
@@ -881,19 +884,21 @@ final class PlayerService: ObservableObject {
     /// the song's start; it only ever sets the item's `audioMix`, only while the item is still
     /// the player's; and whatever fails (no audio track, as for HLS, or no tap) leaves the
     /// level at 0, the backdrop as it is without the setting.
-    private func attachPulseTap(_ item: AVPlayerItem) {
+    private func attachPulseTap(_ item: AVPlayerItem, tappable: Bool) {
         pulseTask?.cancel()
         pulseTask = nil
         PulseMeter.shared.stop()
         if let old = pulseItem, old !== item { old.audioMix = nil }
         pulseItem = nil
-        guard Self.pulseWanted else { return }
+        guard tappable, Self.pulseWanted else { return }
         pulseTask = Task { [weak self, weak item] in
             var ready = false
             for _ in 0..<120 {
                 guard !Task.isCancelled, let self, let item, self.player.currentItem === item else { return }
                 if item.status == .failed { return }
-                if item.status == .readyToPlay {
+                // Ready, and `begin` done with it (its load seek and play): the audio mix is
+                // never changed under that seek.
+                if item.status == .readyToPlay, !self.itemPending {
                     ready = true
                     break
                 }

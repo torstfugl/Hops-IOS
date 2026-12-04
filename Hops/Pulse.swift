@@ -144,12 +144,6 @@ private struct PulseTapState {
     var smooth: Float
 }
 
-/// Samples per measurement, all channels counted (the desktop's 2048).
-private let pulseWindow: Int32 = 2048
-/// The smoothing per measurement: fast attack, slow release (the desktop's `Meter`).
-private let pulseAttack: Float = 0.6
-private let pulseRelease: Float = 0.08
-
 private let pulseTapInit: MTAudioProcessingTapInitCallback = { _, clientInfo, tapStorageOut in
     tapStorageOut.pointee = clientInfo
 }
@@ -197,6 +191,12 @@ private let pulseTapProcess: MTAudioProcessingTapProcessCallback = { tap, number
 /// desktop's interleaved samples come), a measurement every `pulseWindow` samples. Realtime
 /// thread: no allocation, no locks.
 private func pulseMeasure(_ state: UnsafeMutablePointer<PulseTapState>, _ list: UnsafeMutablePointer<AudioBufferList>, _ frames: Int) {
+    // Samples per measurement, all channels counted (the desktop's 2048), and the smoothing per
+    // measurement: fast attack, slow release (the desktop's `Meter`). Locals, not globals: a
+    // global is initialized lazily (`swift_once`), which mustn't happen on this thread.
+    let pulseWindow: Int32 = 2048
+    let pulseAttack: Float = 0.6
+    let pulseRelease: Float = 0.08
     let id: Int32 = state.pointee.id
     // Not the song the backdrop follows (an item on its way out).
     guard state.pointee.active.pointee == id else { return }
