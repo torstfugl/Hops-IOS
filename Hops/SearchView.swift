@@ -3,7 +3,8 @@ import SwiftUI
 /// Search, as the desktop app does it: an unfiltered search asks YouTube Music for each kind
 /// of result on its own (songs, videos, albums, artists, playlists), so every section holds a
 /// full page, and each section's See all (or a filter chip) lists that kind in full, a page
-/// at a time. Suggestions show while typing; past searches while the field is empty.
+/// at a time. Suggestions show while typing; while the field is empty, the search home
+/// (SearchHomeView.swift): past searches, recent plays, moods and genres.
 struct SearchView: View {
     @EnvironmentObject var player: PlayerService
     @EnvironmentObject var ui: UIState
@@ -40,6 +41,13 @@ struct SearchView: View {
                     ui.searching = isFocused
                     // Settings can clear the history while this tab keeps its old copy.
                     if isFocused { recents = Self.loadRecents() }
+                    // The field emptied and left (the search home scrolled, or Return): stay on
+                    // the search home rather than flip back to the old results under an empty field.
+                    if !isFocused && trimmedText.isEmpty && !submitted.isEmpty { leaveResults() }
+                }
+                .onChange(of: ui.tab) { tab in
+                    // Back from Settings, which can clear the history: the search home shows it as it is.
+                    if tab == .search { recents = Self.loadRecents() }
                 }
                 .onDisappear { ui.searching = false }
         }
@@ -58,9 +66,26 @@ struct SearchView: View {
 
     // MARK: Pieces
 
+    /// The frosted search box (the cards' glass), with Cancel beside it while it is in use.
     private var field: some View {
+        HStack(spacing: 10) {
+            searchBox
+            if focused {
+                Button("Cancel") { focused = false; text = submitted }
+                    .font(.subheadline.weight(.medium))
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: focused)
+        .padding(.horizontal, 16).padding(.bottom, 8)
+    }
+
+    private var searchBox: some View {
         HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            Image(systemName: "magnifyingglass")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
             TextField("Songs, albums, artists", text: $text)
                 .focused($focused)
                 .submitLabel(.search)
@@ -71,13 +96,9 @@ struct SearchView: View {
                 Button { text = ""; focused = true } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
                     .accessibilityLabel("Clear text")
             }
-            if focused {
-                Button("Cancel") { focused = false; text = submitted }.font(.subheadline)
-            }
         }
-        .padding(.horizontal, 12).padding(.vertical, 10)
-        .background(Color.secondary.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
-        .padding(.horizontal, 16).padding(.bottom, 8)
+        .padding(.horizontal, 14).padding(.vertical, 11)
+        .background(SearchFieldGlass(focused: focused))
     }
 
     private var filterChips: some View {
@@ -111,7 +132,13 @@ struct SearchView: View {
     }
 
     @ViewBuilder private var content: some View {
-        if focused || submitted.isEmpty {
+        if showsHome {
+            SearchHomeView(recents: recents,
+                           onSearch: { submit($0) },
+                           onEdit: { edit($0) },
+                           onRemove: { forget($0) },
+                           onClear: { clearRecents() })
+        } else if focused || submitted.isEmpty {
             suggestionList
         } else if let error {
             ErrorView(message: error) { startSearch(force: true) }.padding(.top, 40)
@@ -199,54 +226,40 @@ struct SearchView: View {
     /// Suggestions follow what is typed while the field is in use.
     private var suggestionKey: String { focused ? "typing:" + text : "idle" }
 
+    /// Nothing typed, and no results to go back to (or the field is in use): the search home,
+    /// with the recent searches, recent plays and moods and genres to start from.
+    private var showsHome: Bool {
+        trimmedText.isEmpty && (focused || submitted.isEmpty)
+    }
+
     private var suggestionList: some View {
         List {
-            if trimmedText.isEmpty {
-                recentsContent
-            } else {
-                suggestionsContent
-            }
+            suggestionsContent
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.immediately)
     }
 
-    @ViewBuilder private var recentsContent: some View {
-        if recents.isEmpty {
-            EmptyStateView(icon: "magnifyingglass", title: "Search YouTube Music",
-                           message: "Songs, albums, artists and playlists. Your recent searches show up here.")
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-        } else {
-            Section {
-                ForEach(recents, id: \.self) { r in recentRow(r) }
-            } header: {
-                recentsHeader
-            }
-        }
+    /// A recent search put back in the field, to change it before searching.
+    private func edit(_ r: String) {
+        text = r
+        focused = true
     }
 
-    private var recentsHeader: some View {
-        HStack {
-            Text("Recent")
-            Spacer()
-            Button("Clear") {
-                recents = []
-                Self.saveRecents([])
-                toasts?.show("Search history cleared", icon: "trash")
-            }
-            .font(.caption)
-        }
+    /// Forgets the search shown (its results stay cached), for the search home.
+    private func leaveResults() {
+        searchTask?.cancel()
+        searchRun += 1
+        loading = false
+        error = nil
+        submitted = ""
     }
 
-    private func recentRow(_ r: String) -> some View {
-        Button { text = r; submit(r) } label: {
-            Label(r, systemImage: "clock.arrow.circlepath").foregroundStyle(.primary)
-        }
-        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            Button(role: .destructive) { forget(r) } label: { Label("Remove", systemImage: "trash") }
-        }
+    private func clearRecents() {
+        recents = []
+        Self.saveRecents([])
+        toasts?.show("Search history cleared", icon: "trash")
     }
 
     @ViewBuilder private var suggestionsContent: some View {
