@@ -425,7 +425,8 @@ final class PlayerService: ObservableObject {
                 guard let self else { return }
                 if self.seekInFlight == token { self.seekInFlight = nil }
                 // A later seek (or a new song) took over: its own completion sets the position.
-                guard finished, self.seekToken == token else { return }
+                // (A new song doesn't bump the token: its item no longer being in the player says so.)
+                guard finished, self.seekToken == token, self.player.currentItem === item else { return }
                 self.position = target
                 self.clock.position = target
                 self.updateNowPlayingTiming()
@@ -594,7 +595,16 @@ final class PlayerService: ObservableObject {
                 } else {
                     let asked = Date()
                     // The prefetch already on its way for this song: its answer, if it brings one.
-                    if let inflight { await inflight.value }
+                    // Not for long: one stuck on a dead connection (up to the session's 15 s
+                    // request timeout) is cancelled, and the song resolved afresh below.
+                    if let inflight {
+                        let giveUp = Task {
+                            try? await Task.sleep(nanoseconds: 5_000_000_000)
+                            if !Task.isCancelled { inflight.cancel() }
+                        }
+                        await inflight.value
+                        giveUp.cancel()
+                    }
                     try Task.checkCancellation()
                     if inflight != nil, let fetched = self?.cachedStream(track.id) {
                         stream = fetched
