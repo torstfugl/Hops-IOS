@@ -112,14 +112,15 @@ enum PulseTap {
             unprepare: pulseTapUnprepare,
             process: pulseTapProcess
         )
-        var tap: MTAudioProcessingTap?
+        var tapRef: Unmanaged<MTAudioProcessingTap>?
         let status: OSStatus = MTAudioProcessingTapCreate(
             kCFAllocatorDefault, &callbacks,
-            MTAudioProcessingTapCreationFlags(kMTAudioProcessingTapCreationFlag_PreEffects), &tap
+            MTAudioProcessingTapCreationFlags(kMTAudioProcessingTapCreationFlag_PreEffects), &tapRef
         )
         // On failure `state` is left as it is (a few bytes): whether the tap's init already
         // took it, to be freed by its finalize, can't be told from here.
-        guard status == 0, let tap else { return nil }
+        guard status == 0, let tapRef else { return nil }
+        let tap = tapRef.takeRetainedValue()
         let params = AVMutableAudioMixInputParameters(track: track)
         params.audioTapProcessor = tap
         let mix = AVMutableAudioMix()
