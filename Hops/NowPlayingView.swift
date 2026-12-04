@@ -108,7 +108,9 @@ struct NowPlayingView: View {
     /// The seek bar and the transport row.
     private var transport: some View {
         VStack(spacing: 12) {
-            ProgressSection(clock: player.clock, duration: player.duration) { player.seek(to: $0) }
+            ProgressSection(clock: player.clock, duration: player.duration, buffering: player.isBuffering) {
+                player.seek(to: $0, precise: false)
+            }
                 .padding(.horizontal, 28)
             controls
         }
@@ -452,6 +454,9 @@ struct NowPlayingView: View {
 private struct ProgressSection: View {
     @ObservedObject var clock: PlaybackClock
     let duration: Double
+    /// The player waits for data (after a seek past what has loaded, say): a small spinner
+    /// between the times shows it is loading, not frozen.
+    let buffering: Bool
     let seek: (Double) -> Void
     @AppStorage("seekKnobAlways") private var knobAlways = false
     @State private var scrubbing = false
@@ -478,14 +483,24 @@ private struct ProgressSection: View {
             HStack {
                 Text(formatTime(shown))
                 Spacer()
+                if buffering && !scrubbing {
+                    ProgressView()
+                        .tint(.white.opacity(0.7))
+                        .scaleEffect(0.6)
+                        .frame(height: 12)
+                        .transition(.opacity)
+                        .accessibilityHidden(true)
+                }
+                Spacer()
                 Text("-" + formatTime(max(0, duration - shown)))
             }
             .font(.caption).monospacedDigit().foregroundColor(.white.opacity(0.6))
+            .animation(.easeInOut(duration: 0.2), value: buffering)
         }
         // One adjustable element for VoiceOver: swipe up or down to skip 10 s either way.
         .accessibilityElement()
         .accessibilityLabel("Seek")
-        .accessibilityValue("\(formatTime(shown)) of \(formatTime(duration))")
+        .accessibilityValue("\(formatTime(shown)) of \(formatTime(duration))\(buffering ? ", loading" : "")")
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment: if duration > 0 { seek(min(duration, clock.position + 10)) }

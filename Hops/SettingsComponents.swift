@@ -354,6 +354,43 @@ struct SettingsChevron: View {
     }
 }
 
+/// A level from `range`, set with a slider under the row's title, shown as a percentage on
+/// the right.
+struct SettingsSliderRow: View {
+    let icon: String
+    let tint: Color
+    let title: String
+    var subtitle: String? = nil
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    var step: Double = 0.05
+
+    private var percent: Int {
+        let clamped = min(range.upperBound, max(range.lowerBound, value))
+        return Int((clamped * 100).rounded())
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                SettingsRowLabel(icon: icon, tint: tint, title: title, subtitle: subtitle)
+                Spacer(minLength: 8)
+                Text("\(percent)%")
+                    .font(.body.monospacedDigit())
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                    .accessibilityHidden(true)
+            }
+            Slider(value: $value, in: range, step: step) {
+                Text(title)
+            }
+            .padding(.leading, SettingsMetrics.iconSide + SettingsMetrics.iconSpacing)
+            .accessibilityValue("\(percent) percent")
+        }
+        .settingsRowFrame()
+    }
+}
+
 /// One choice of a menu or segmented row.
 struct SettingsOption: Identifiable {
     let tag: String

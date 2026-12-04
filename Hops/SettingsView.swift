@@ -10,6 +10,8 @@ struct SettingsView: View {
     @AppStorage("appearance") private var appearance = "dark"
     @AppStorage("autoplay") private var autoplay = true
     @AppStorage("audioMode") private var audioMode = "pause"
+    @AppStorage("duckLevel") private var duckLevel = 0.4
+    @AppStorage("musicGain") private var musicGain = 1.0
     @AppStorage("coverBackground") private var coverBackground = true
     @AppStorage("ambientLight") private var ambientLight = true
     @AppStorage("autoHideControls") private var autoHideControls = true
@@ -124,7 +126,7 @@ struct SettingsView: View {
 
     // MARK: Playback
 
-    private static let playbackFooter = "Autoplay keeps playing songs like the last one when the queue runs out. \"Play together\" lets Hops play over another app's audio instead of pausing it; the lock screen controls may then stay with the other app, and an app that doesn't allow mixing (most music and video apps) still stops Hops if it starts after."
+    private static let playbackFooter = "Autoplay keeps playing songs like the last one when the queue runs out. \"Play together\" lets Hops play over another app's audio instead of pausing it, turned down to the level you choose while the other app plays; the lock screen controls may then stay with the other app, and an app that doesn't allow mixing (most music and video apps) still stops Hops if it starts after. Music level turns all of Hops' music down, under the system volume."
 
     private var playbackSection: some View {
         SettingsSection("Playback", footer: Self.playbackFooter) {
@@ -136,7 +138,18 @@ struct SettingsView: View {
             SettingsDivider()
             SettingsMenuRow(icon: "speaker.wave.2.fill", tint: SettingsTint.playback,
                             title: "Other apps' audio", options: Self.audioModeOptions, selection: $audioMode)
+            if audioMode == "mix" {
+                SettingsDivider()
+                SettingsSliderRow(icon: "speaker.wave.1.fill", tint: SettingsTint.playback,
+                                  title: "Music volume while other audio plays",
+                                  subtitle: "Hops turns down to this while another app plays alongside it.",
+                                  value: $duckLevel, range: 0.1...1.0)
+            }
+            SettingsDivider()
+            SettingsSliderRow(icon: "slider.horizontal.3", tint: SettingsTint.playback,
+                              title: "Music level", value: $musicGain, range: 0.3...1.0)
         }
+        .animation(.easeInOut(duration: 0.2), value: audioMode)
     }
 
     // MARK: Privacy
