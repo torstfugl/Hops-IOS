@@ -118,7 +118,11 @@ enum LyricWords {
 
     /// `line_synced_parts_with`: a line without word timing as words without timing of
     /// their own, each `cascadeStaggerMs` after the one before.
+    /// None (the line stays one wrapping `Text`) for a line the flow can't lay out by word:
+    /// right-to-left text (the flow runs left to right) or a script written without spaces
+    /// (Chinese, Japanese, Thai...: the whole line would be one unbreakable word).
     static func cascade(_ line: LyricLine) -> [LyricWordGroup] {
+        guard flowsByWord(line.text) else { return [] }
         var out = [LyricWordGroup]()
         var word = 0
         for c in split(line.text) where !c.space {
@@ -127,6 +131,26 @@ enum LyricWords {
             word += 1
         }
         return out
+    }
+
+    private static func flowsByWord(_ text: String) -> Bool {
+        for s in text.unicodeScalars {
+            let v = s.value
+            if v >= 0x0590 && v <= 0x08FF { return false }     // Hebrew, Arabic, Syriac, Thaana, N'Ko...
+            if v >= 0x0E00 && v <= 0x0FFF { return false }     // Thai, Lao, Tibetan
+            if v >= 0x1000 && v <= 0x109F { return false }     // Myanmar
+            if v >= 0x1780 && v <= 0x17FF { return false }     // Khmer
+            if v >= 0x2E80 && v <= 0xA4CF { return false }     // CJK, kana, Yi
+            if v >= 0xF900 && v <= 0xFAFF { return false }     // CJK compatibility ideographs
+            if v >= 0xFB1D && v <= 0xFDFF { return false }     // Hebrew and Arabic presentation forms
+            if v >= 0xFE70 && v <= 0xFEFF { return false }     // Arabic presentation forms
+            if v >= 0xFF00 && v <= 0xFFEF { return false }     // full and half width forms
+            if v >= 0x10800 && v <= 0x10FFF { return false }   // historic right-to-left scripts
+            if v >= 0x1E800 && v <= 0x1EFFF { return false }   // Adlam and other right-to-left
+            if v >= 0x20000 && v <= 0x3FFFF { return false }   // more CJK ideographs
+            if v == 0x200F || v == 0x202B || v == 0x202E { return false } // right-to-left marks
+        }
+        return true
     }
 
     private struct Chunk {
