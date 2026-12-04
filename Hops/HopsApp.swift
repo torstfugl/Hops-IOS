@@ -20,6 +20,8 @@ struct HopsApp: App {
         }
     }
 
+    @Environment(\.scenePhase) private var scenePhase
+
     init() {
         // Covers are fetched once and kept: scrolling and tab switches don't download them again.
         URLCache.shared = URLCache(memoryCapacity: 64 << 20, diskCapacity: 400 << 20)
@@ -50,6 +52,7 @@ struct HopsApp: App {
                     actions.attach(player: player, auth: auth, ui: ui, toasts: toasts, nav: nav)
                     PerfOverlayController.shared.setEnabled(perfOverlay, ui: ui, player: player)
                 }
+                .onChange(of: scenePhase) { PlaybackLog.shared.add("app \($0)") }
                 .onChange(of: perfOverlay) { PerfOverlayController.shared.setEnabled($0, ui: ui, player: player) }
         }
     }

@@ -196,6 +196,9 @@ struct SettingsView: View {
             SettingsLinkRow(icon: "doc.text.magnifyingglass", tint: SettingsTint.developer, title: "Playback log") {
                 PlaybackLogView()
             }
+            SettingsDivider()
+            SettingsValueRow(icon: "app.badge", tint: SettingsTint.developer, title: "Bundle ID",
+                             value: Bundle.main.bundleIdentifier ?? "unknown")
         }
     }
 
