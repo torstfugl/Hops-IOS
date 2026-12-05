@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Settings: the account at the top, then frosted glass cards of rows (see
+/// Settings: the account card at the top, then frosted glass cards of plain rows (see
 /// SettingsComponents.swift) over the animated cover backdrop.
 struct SettingsView: View {
     @EnvironmentObject var player: PlayerService
@@ -24,15 +24,15 @@ struct SettingsView: View {
     @State private var confirmClearRecent = false
 
     private static let themeOptions: [SettingsOption] = [
-        SettingsOption(tag: "dark", title: "Dark", icon: "moon.fill"),
-        SettingsOption(tag: "light", title: "Light", icon: "sun.max.fill"),
-        SettingsOption(tag: "system", title: "System", icon: "circle.lefthalf.filled"),
+        SettingsOption(tag: "dark", title: "Dark"),
+        SettingsOption(tag: "light", title: "Light"),
+        SettingsOption(tag: "system", title: "System"),
     ]
 
     private static let audioModeOptions: [SettingsOption] = [
-        SettingsOption(tag: "pause", title: "Pause it"),
-        SettingsOption(tag: "mix", title: "Play together"),
-        SettingsOption(tag: "duck", title: "Lower its volume"),
+        SettingsOption(tag: "pause", title: "Pause"),
+        SettingsOption(tag: "mix", title: "Mix"),
+        SettingsOption(tag: "duck", title: "Lower others"),
     ]
 
     var body: some View {
@@ -41,7 +41,8 @@ struct SettingsView: View {
                 .bottomBarInset()
                 .background(AmbientTint(tab: .settings))
                 .navigationTitle("Settings")
-                .confirmationDialog("Sign out of YouTube Music?", isPresented: $confirmSignOut, titleVisibility: .visible) {
+                .navigationBarTitleDisplayMode(.large)
+                .confirmationDialog("Sign out?", isPresented: $confirmSignOut, titleVisibility: .visible) {
                     Button("Sign out", role: .destructive) { auth.signOut() }
                 }
                 .onChange(of: audioMode) { _ in Haptics.selection() }
@@ -50,59 +51,58 @@ struct SettingsView: View {
 
     private var scroll: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
+            VStack(alignment: .leading, spacing: SettingsMetrics.sectionSpacing) {
                 SettingsAccountCard(signOut: { confirmSignOut = true })
-                appearanceSection
-                nowPlayingSection
-                playbackSection
-                DownloadsSettingsCard()
-                privacySection
-                lyricsSection
-                developerSection
-                aboutSection
+                    .fadeIn(delay: 0)
+                Group {
+                    themeSection
+                    accentSection
+                }
+                .fadeIn(delay: 0.05)
+                Group {
+                    nowPlayingSection
+                    playbackSection
+                }
+                .fadeIn(delay: 0.1)
+                Group {
+                    DownloadsSettingsCard()
+                    privacySection
+                    lyricsSection
+                    developerSection
+                    aboutSection
+                }
+                .fadeIn(delay: 0.15)
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
-            .padding(.bottom, 28)
+            .padding(.bottom, 32)
         }
     }
 
     // MARK: Appearance
 
-    private var appearanceSection: some View {
-        SettingsSection("Appearance") {
-            themeRow
-            SettingsDivider()
-            accentRows
+    private var themeSection: some View {
+        SettingsSection("Theme") {
+            SettingsSegmented(options: Self.themeOptions, selection: $appearance)
+                .padding(8)
+        }
+    }
+
+    private var accentSection: some View {
+        SettingsSection("Accent") {
+            VStack(spacing: 18) {
+                AccentPreview()
+                AccentSwatchGrid()
+            }
+            .padding(SettingsMetrics.rowPadding)
             SettingsDivider()
             customColourRow
         }
     }
 
-    private var themeRow: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SettingsRowLabel(icon: "circle.lefthalf.filled", tint: SettingsTint.theme, title: "Theme")
-            SettingsSegmented(options: Self.themeOptions, selection: $appearance)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 14)
-    }
-
-    private var accentRows: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            SettingsRowLabel(icon: "paintpalette.fill", tint: SettingsTint.appearance, title: "Accent colour",
-                             subtitle: "Switches, buttons, the seek bar and highlights.")
-            AccentPreview()
-            AccentSwatchGrid()
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 14)
-    }
-
     private var customColourRow: some View {
         ColorPicker(selection: $theme.custom, supportsOpacity: false) {
-            SettingsRowLabel(icon: "eyedropper.halffull", tint: SettingsTint.appearance, title: "Custom colour",
-                             subtitle: theme.choice == .custom ? "In use" : "Pick any colour")
+            SettingsRowLabel(title: "Custom", badge: theme.choice == .custom ? "In use" : nil)
         }
         .settingsRowFrame()
     }
@@ -111,48 +111,33 @@ struct SettingsView: View {
 
     private var nowPlayingSection: some View {
         SettingsSection("Now Playing") {
-            SettingsToggleRow(icon: "sparkles.rectangle.stack.fill", tint: SettingsTint.nowPlaying,
-                              title: "Animated cover background", isOn: $coverBackground)
+            SettingsToggleRow(title: "Animated background", isOn: $coverBackground)
             SettingsDivider()
-            SettingsToggleRow(icon: "waveform", tint: SettingsTint.nowPlaying,
-                              title: "Pulse with the music",
-                              subtitle: "The animated background swells with the beat.", isOn: $backdropPulse)
+            SettingsToggleRow(title: "Beat pulse", isOn: $backdropPulse)
             SettingsDivider()
-            SettingsToggleRow(icon: "light.max", tint: SettingsTint.nowPlaying,
-                              title: "Ambient light", isOn: $ambientLight)
+            SettingsToggleRow(title: "Ambient light", isOn: $ambientLight)
             SettingsDivider()
-            SettingsToggleRow(icon: "quote.bubble.fill", tint: SettingsTint.nowPlaying,
-                              title: "Auto-hide controls on lyrics", isOn: $autoHideControls)
+            SettingsToggleRow(title: "Auto-hide on lyrics", isOn: $autoHideControls)
             SettingsDivider()
-            SettingsToggleRow(icon: "slider.horizontal.below.rectangle", tint: SettingsTint.nowPlaying,
-                              title: "Always show the seek knob", isOn: $seekKnobAlways)
+            SettingsToggleRow(title: "Show seek knob", isOn: $seekKnobAlways)
         }
     }
 
     // MARK: Playback
 
-    private static let playbackFooter = "Autoplay keeps playing songs like the last one when the queue runs out. \"Play together\" lets Hops play over another app's audio instead of pausing it, turned down to the level you choose while the other app plays; the lock screen controls may then stay with the other app, and an app that doesn't allow mixing (most music and video apps) still stops Hops if it starts after. Music level turns all of Hops' music down, under the system volume."
-
     private var playbackSection: some View {
-        SettingsSection("Playback", footer: Self.playbackFooter) {
-            SettingsToggleRow(icon: "infinity", tint: SettingsTint.playback,
-                              title: "Autoplay similar songs", isOn: $autoplay)
+        SettingsSection("Playback") {
+            SettingsToggleRow(title: "Autoplay", isOn: $autoplay)
             SettingsDivider()
-            SettingsToggleRow(icon: "hand.tap.fill", tint: SettingsTint.playback,
-                              title: "Haptics", isOn: $hapticsEnabled)
+            SettingsToggleRow(title: "Haptics", isOn: $hapticsEnabled)
             SettingsDivider()
-            SettingsMenuRow(icon: "speaker.wave.2.fill", tint: SettingsTint.playback,
-                            title: "Other apps' audio", options: Self.audioModeOptions, selection: $audioMode)
+            SettingsMenuRow(title: "Other audio", options: Self.audioModeOptions, selection: $audioMode)
             if audioMode == "mix" {
                 SettingsDivider()
-                SettingsSliderRow(icon: "speaker.wave.1.fill", tint: SettingsTint.playback,
-                                  title: "Music volume while other audio plays",
-                                  subtitle: "Hops turns down to this while another app plays alongside it.",
-                                  value: $duckLevel, range: 0.1...1.0)
+                SettingsSliderRow(title: "Mix level", value: $duckLevel, range: 0.1...1.0)
             }
             SettingsDivider()
-            SettingsSliderRow(icon: "slider.horizontal.3", tint: SettingsTint.playback,
-                              title: "Music level", value: $musicGain, range: 0.3...1.0)
+            SettingsSliderRow(title: "Music level", value: $musicGain, range: 0.3...1.0)
         }
         .animation(.easeInOut(duration: 0.2), value: audioMode)
     }
@@ -163,20 +148,18 @@ struct SettingsView: View {
         SettingsSection("Privacy") {
             clearRecentRow
             SettingsDivider()
-            SettingsButtonRow(icon: "magnifyingglass", tint: SettingsTint.privacy, title: "Clear search history") {
+            SettingsButtonRow(title: "Clear search history") {
                 clearSearchHistory()
             }
         }
     }
 
     private var clearRecentRow: some View {
-        SettingsButtonRow(icon: "clock.arrow.circlepath", tint: SettingsTint.privacy, title: "Clear recently played") {
+        SettingsButtonRow(title: "Clear recently played") {
             confirmClearRecent = true
         }
         .confirmationDialog("Clear recently played?", isPresented: $confirmClearRecent, titleVisibility: .visible) {
-            Button("Clear recently played", role: .destructive) { clearRecent() }
-        } message: {
-            Text("The songs under Library › Recently played are removed from this iPhone.")
+            Button("Clear", role: .destructive) { clearRecent() }
         }
     }
 
@@ -196,15 +179,9 @@ struct SettingsView: View {
 
     private var lyricsSection: some View {
         SettingsSection("Lyrics") {
-            SettingsRowLabel(icon: "music.mic", tint: SettingsTint.lyrics, title: "Sources",
-                             subtitle: "Word-by-word lyrics from Unison, line-synced lyrics from LRCLib, and YouTube Music's own as a fallback.")
-                .settingsRowFrame()
-                .accessibilityElement(children: .combine)
+            SettingsToggleRow(title: "Letter animation", isOn: $lyricLetterWave)
             SettingsDivider()
-            SettingsToggleRow(icon: "textformat.abc", tint: SettingsTint.lyrics,
-                              title: "Letter animation",
-                              subtitle: "Letters rise as they're sung and words pop in. Off with Reduce Motion.",
-                              isOn: $lyricLetterWave)
+            SettingsValueRow(title: "Sources", value: "Unison, LRCLib, YouTube")
         }
     }
 
@@ -212,17 +189,13 @@ struct SettingsView: View {
 
     private var developerSection: some View {
         SettingsSection("Developer") {
-            SettingsToggleRow(icon: "gauge.with.dots.needle.33percent", tint: SettingsTint.developer,
-                              title: "Performance overlay",
-                              subtitle: "Frame rate, dropped frames, main-thread stalls and the animated background's cost, in a small box at the top.",
-                              isOn: $perfOverlay)
+            SettingsToggleRow(title: "Performance overlay", isOn: $perfOverlay)
             SettingsDivider()
-            SettingsLinkRow(icon: "doc.text.magnifyingglass", tint: SettingsTint.developer, title: "Playback log") {
+            SettingsLinkRow(title: "Playback log") {
                 PlaybackLogView()
             }
             SettingsDivider()
-            SettingsValueRow(icon: "app.badge", tint: SettingsTint.developer, title: "Bundle ID",
-                             value: Bundle.main.bundleIdentifier ?? "unknown")
+            SettingsValueRow(title: "Bundle ID", value: Bundle.main.bundleIdentifier ?? "unknown")
         }
     }
 
@@ -233,18 +206,18 @@ struct SettingsView: View {
     }
 
     private var aboutSection: some View {
-        SettingsSection("About", footer: "An unofficial iPhone port of Hops (ytm-rs), GPL-3.0. Not affiliated with YouTube or Google.") {
-            SettingsValueRow(icon: "info.circle.fill", tint: SettingsTint.about, title: "Version", value: version)
+        SettingsSection("About", footer: "Not affiliated with YouTube or Google.") {
+            SettingsValueRow(title: "Version", value: version)
             SettingsDivider()
-            SettingsValueRow(icon: "checkmark.seal.fill", tint: SettingsTint.about, title: "Licence", value: "GPL-3.0")
+            SettingsValueRow(title: "Licence", value: "GPL-3.0")
         }
     }
 }
 
 // MARK: Account
 
-/// The card at the top: who is signed in (with Sign in again when the session has expired,
-/// and Sign out), or the invitation to sign in.
+/// The hero card at the top: the avatar, YouTube Music and whether it's signed in, then
+/// Sign in, Sign in again (when the session has expired) or Sign out.
 private struct SettingsAccountCard: View {
     @EnvironmentObject private var auth: AuthService
     @EnvironmentObject private var theme: Theme
@@ -261,36 +234,28 @@ private struct SettingsAccountCard: View {
 
     var body: some View {
         SettingsCard {
-            if auth.signedIn {
-                signedIn
-            } else {
-                signedOut
+            VStack(alignment: .leading, spacing: 18) {
+                profile
+                actions
             }
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(glow)
         }
         .animation(animation, value: auth.signedIn)
         .animation(animation, value: auth.expired)
     }
 
-    // Signed in
-
-    private var signedIn: some View {
-        VStack(spacing: 0) {
-            profile
-            if auth.expired {
-                SettingsDivider(inset: 16)
-                SettingsButtonRow(icon: "arrow.clockwise", tint: SettingsTint.warning, title: "Sign in again",
-                                  subtitle: "YouTube Music signed this iPhone out.") {
-                    Haptics.impact()
-                    auth.showSignIn = true
-                }
-            }
-            SettingsDivider(inset: 16)
-            SettingsButtonRow(icon: "rectangle.portrait.and.arrow.right", tint: SettingsTint.destructive,
-                              title: "Sign out", destructive: true) {
-                signOut()
-            }
-        }
+    /// A faint wash of the accent from the top corner.
+    private var glow: some View {
+        LinearGradient(
+            colors: [theme.accent.opacity(0.16), theme.accent.opacity(0)],
+            startPoint: .topLeading, endPoint: .bottomTrailing
+        )
+        .allowsHitTesting(false)
     }
+
+    // Profile
 
     private var profile: some View {
         HStack(spacing: 14) {
@@ -303,25 +268,36 @@ private struct SettingsAccountCard: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(16)
         .accessibilityElement(children: .combine)
     }
 
     private var avatar: some View {
         Circle()
-            .fill(theme.accent)
-            .frame(width: 58, height: 58)
+            .fill(avatarFill)
+            .frame(width: 60, height: 60)
             .overlay(
                 Image(systemName: "person.fill")
                     .font(.system(size: 26, weight: .semibold))
-                    .foregroundColor(theme.onAccent)
+                    .foregroundColor(auth.signedIn ? theme.onAccent : Color.secondary)
             )
             .overlay(Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
+            .shadow(color: Color.black.opacity(0.2), radius: 6, x: 0, y: 3)
             .accessibilityHidden(true)
     }
 
-    private var statusColor: Color { auth.expired ? SettingsTint.warning : Color.green }
-    private var statusText: String { auth.expired ? "Session expired" : "Signed in with Google" }
+    private var avatarFill: Color {
+        auth.signedIn ? theme.accent : Color.primary.opacity(0.1)
+    }
+
+    private var statusColor: Color {
+        if !auth.signedIn { return Color.secondary }
+        return auth.expired ? SettingsTint.warning : Color.green
+    }
+
+    private var statusText: String {
+        if !auth.signedIn { return "Not signed in" }
+        return auth.expired ? "Session expired" : "Signed in"
+    }
 
     private var status: some View {
         HStack(spacing: 6) {
@@ -332,49 +308,42 @@ private struct SettingsAccountCard: View {
         }
     }
 
-    // Signed out
+    // Buttons
 
-    private var signedOut: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 14) {
-                placeholderAvatar
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Sign in to YouTube Music")
-                        .font(.headline)
-                        .foregroundColor(.primary)
-                    Text("Your library, liked songs and personalised Home.")
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
+    @ViewBuilder
+    private var actions: some View {
+        if !auth.signedIn {
+            signInButton(title: "Sign in")
+        } else if auth.expired {
+            HStack(spacing: 10) {
+                signInButton(title: "Sign in again")
+                signOutButton
             }
-            .accessibilityElement(children: .combine)
-            signInButton
+        } else {
+            signOutButton
         }
-        .padding(16)
     }
 
-    private var placeholderAvatar: some View {
-        Circle()
-            .fill(Color.primary.opacity(0.1))
-            .frame(width: 58, height: 58)
-            .overlay(
-                Image(systemName: "person.crop.circle")
-                    .font(.system(size: 28, weight: .regular))
-                    .foregroundColor(.secondary)
-            )
-            .accessibilityHidden(true)
-    }
-
-    private var signInButton: some View {
+    private func signInButton(title: String) -> some View {
         Button {
             Haptics.impact()
             auth.showSignIn = true
         } label: {
-            Label("Sign in with Google", systemImage: "person.crop.circle.badge.plus")
+            Text(title)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
         .buttonStyle(AccentButtonStyle())
+    }
+
+    private var signOutButton: some View {
+        Button {
+            Haptics.selection()
+            signOut()
+        } label: {
+            Text("Sign out")
+        }
+        .buttonStyle(SettingsGlassButtonStyle(destructive: true))
     }
 }
 
@@ -389,8 +358,6 @@ private struct DownloadsSettingsCard: View {
     @Environment(\.toasts) private var toasts
     @State private var confirmRemoveAll = false
 
-    private static let footer = "Downloaded songs play without a connection, from Library › Downloads. Turning downloads off hides the Download buttons; songs already downloaded stay until you remove them."
-
     private var sizeText: String {
         ByteCountFormatter.string(fromByteCount: store.totalBytes, countStyle: .file)
     }
@@ -398,15 +365,12 @@ private struct DownloadsSettingsCard: View {
     private var hasAny: Bool { !store.items.isEmpty || !store.active.isEmpty }
 
     var body: some View {
-        SettingsSection("Downloads", footer: Self.footer) {
-            SettingsToggleRow(icon: "arrow.down.circle.fill", tint: SettingsTint.downloads,
-                              title: "Downloads", badge: "Beta", isOn: $enabled)
+        SettingsSection("Downloads") {
+            SettingsToggleRow(title: "Downloads", badge: "Beta", isOn: $enabled)
             SettingsDivider()
-            SettingsValueRow(icon: "music.note.list", tint: SettingsTint.downloads,
-                             title: "Downloaded songs", value: "\(store.items.count)")
+            SettingsValueRow(title: "Songs", value: "\(store.items.count)")
             SettingsDivider()
-            SettingsValueRow(icon: "internaldrive.fill", tint: SettingsTint.downloads,
-                             title: "Space used", value: sizeText)
+            SettingsValueRow(title: "Space used", value: sizeText)
             if hasAny {
                 SettingsDivider()
                 removeAllRow
@@ -415,13 +379,11 @@ private struct DownloadsSettingsCard: View {
     }
 
     private var removeAllRow: some View {
-        SettingsButtonRow(icon: "trash.fill", tint: SettingsTint.destructive, title: "Remove all downloads", destructive: true) {
+        SettingsButtonRow(title: "Remove all", destructive: true) {
             confirmRemoveAll = true
         }
         .confirmationDialog("Remove all downloads?", isPresented: $confirmRemoveAll, titleVisibility: .visible) {
-            Button("Remove all downloads", role: .destructive) { removeAll() }
-        } message: {
-            Text("The downloaded songs are deleted from this iPhone. They still play with a connection.")
+            Button("Remove all", role: .destructive) { removeAll() }
         }
     }
 

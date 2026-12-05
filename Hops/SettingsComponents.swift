@@ -1,23 +1,11 @@
 import SwiftUI
 
-// The building blocks of Settings: frosted glass cards of rows, each row led by a small
-// coloured icon badge (as in the iPhone's own Settings, in muted colours that sit on the
-// dark backdrop), small-caps section headers and footers under the cards.
+// The building blocks of Settings: frosted glass cards of plain text rows (title on the
+// left, value or control on the right), small-caps section headers and short footers.
 
 // MARK: Colours
 
-/// The icon badges' colours: muted, so a column of them doesn't shout over the covers behind.
 enum SettingsTint {
-    static let account = Color(red: 0.33, green: 0.47, blue: 0.86)
-    static let appearance = Color(red: 0.55, green: 0.40, blue: 0.85)
-    static let theme = Color(red: 0.38, green: 0.40, blue: 0.50)
-    static let nowPlaying = Color(red: 0.86, green: 0.36, blue: 0.52)
-    static let playback = Color(red: 0.90, green: 0.47, blue: 0.27)
-    static let downloads = Color(red: 0.27, green: 0.66, blue: 0.45)
-    static let privacy = Color(red: 0.30, green: 0.56, blue: 0.78)
-    static let lyrics = Color(red: 0.22, green: 0.62, blue: 0.66)
-    static let developer = Color(red: 0.45, green: 0.47, blue: 0.53)
-    static let about = Color(red: 0.42, green: 0.45, blue: 0.55)
     static let warning = Color(red: 0.92, green: 0.60, blue: 0.22)
     static let destructive = Color(red: 0.88, green: 0.32, blue: 0.32)
 }
@@ -26,10 +14,9 @@ enum SettingsTint {
 
 enum SettingsMetrics {
     static let cardRadius: CGFloat = 22
-    static let rowPadding: CGFloat = 14
-    static let iconSide: CGFloat = 30
-    static let iconSpacing: CGFloat = 14
-    static let rowMinHeight: CGFloat = 54
+    static let rowPadding: CGFloat = 16
+    static let rowMinHeight: CGFloat = 52
+    static let sectionSpacing: CGFloat = 30
 }
 
 extension View {
@@ -44,7 +31,7 @@ extension View {
 
 // MARK: Sections and cards
 
-/// A rounded frosted glass card holding rows.
+/// A rounded frosted glass card holding rows, with a faint highlight along its edge.
 struct SettingsCard<Content: View>: View {
     private let content: Content
 
@@ -52,16 +39,34 @@ struct SettingsCard<Content: View>: View {
         self.content = content()
     }
 
+    @Environment(\.colorScheme) private var scheme
+
     private var shape: RoundedRectangle {
         RoundedRectangle(cornerRadius: SettingsMetrics.cardRadius, style: .continuous)
     }
 
-    @Environment(\.colorScheme) private var scheme
+    private var isLight: Bool { scheme == .light }
+
+    /// The 1pt edge: a white sheen on glass (brighter at the top), a faint line on white.
+    private var edge: LinearGradient {
+        let colors: [Color] = isLight
+            ? [Color.black.opacity(0.07), Color.black.opacity(0.07)]
+            : [Color.white.opacity(0.11), Color.white.opacity(0.06)]
+        return LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom)
+    }
 
     /// Frosted in dark mode; in light mode the page behind is almost white, so the card is a
-    /// solid grouped-background fill to stay visible.
-    private var cardFill: AnyShapeStyle {
-        scheme == .light ? AnyShapeStyle(Color(.secondarySystemBackground)) : AnyShapeStyle(.ultraThinMaterial)
+    /// solid grouped-background fill with a soft shadow to stay visible. (No shadow on the
+    /// glass: a shadowed material is rendered offscreen and can lose its blur.)
+    @ViewBuilder
+    private var cardBackground: some View {
+        if isLight {
+            shape
+                .fill(Color(.secondarySystemBackground))
+                .shadow(color: Color.black.opacity(0.07), radius: 12, x: 0, y: 4)
+        } else {
+            shape.fill(.ultraThinMaterial)
+        }
     }
 
     var body: some View {
@@ -69,9 +74,9 @@ struct SettingsCard<Content: View>: View {
             content
         }
         .frame(maxWidth: .infinity)
-        .background(cardFill)
         .clipShape(shape)
-        .overlay(shape.strokeBorder(Color.primary.opacity(scheme == .light ? 0.12 : 0.08), lineWidth: 1))
+        .background(cardBackground)
+        .overlay(shape.strokeBorder(edge, lineWidth: 1))
     }
 }
 
@@ -81,10 +86,10 @@ struct SettingsSectionHeader: View {
 
     var body: some View {
         Text(title.uppercased())
-            .tracking(0.9)
+            .tracking(1.2)
             .font(.caption.weight(.semibold))
             .foregroundColor(.secondary)
-            .padding(.horizontal, 18)
+            .padding(.horizontal, 20)
             .accessibilityAddTraits(.isHeader)
     }
 }
@@ -98,7 +103,7 @@ struct SettingsFooter: View {
             .font(.footnote)
             .foregroundColor(.secondary)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 18)
+            .padding(.horizontal, 20)
     }
 }
 
@@ -115,7 +120,7 @@ struct SettingsSection<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             SettingsSectionHeader(title: title)
             SettingsCard { content }
             if let footer {
@@ -125,9 +130,9 @@ struct SettingsSection<Content: View>: View {
     }
 }
 
-/// A hairline between rows, starting under the row titles (past the icon badges).
+/// A hairline between rows, starting under the row titles.
 struct SettingsDivider: View {
-    var inset: CGFloat = SettingsMetrics.rowPadding + SettingsMetrics.iconSide + SettingsMetrics.iconSpacing
+    var inset: CGFloat = SettingsMetrics.rowPadding
 
     var body: some View {
         Rectangle()
@@ -139,36 +144,6 @@ struct SettingsDivider: View {
 }
 
 // MARK: Rows
-
-/// The coloured rounded-square badge with a symbol, leading every row.
-struct SettingsIcon: View {
-    let systemName: String
-    let tint: Color
-    @ScaledMetric(relativeTo: .body) private var side: CGFloat = 30
-
-    init(systemName: String, tint: Color) {
-        self.systemName = systemName
-        self.tint = tint
-    }
-
-    private var shape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: side * 0.27, style: .continuous)
-    }
-
-    private var gradient: LinearGradient {
-        LinearGradient(colors: [tint, tint.opacity(0.72)], startPoint: .top, endPoint: .bottom)
-    }
-
-    var body: some View {
-        Image(systemName: systemName)
-            .font(.system(size: side * 0.47, weight: .semibold))
-            .foregroundColor(.white)
-            .frame(width: side, height: side)
-            .background(shape.fill(gradient))
-            .overlay(shape.strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
-            .accessibilityHidden(true)
-    }
-}
 
 /// A small capsule tag after a title ("Beta").
 struct SettingsBadge: View {
@@ -185,10 +160,8 @@ struct SettingsBadge: View {
     }
 }
 
-/// Icon badge, title and an optional line under it.
+/// A row's title and an optional short line under it.
 struct SettingsRowLabel: View {
-    let icon: String
-    let tint: Color
     let title: String
     var subtitle: String? = nil
     var badge: String? = nil
@@ -197,16 +170,13 @@ struct SettingsRowLabel: View {
     private var titleColor: Color { destructive ? SettingsTint.destructive : Color.primary }
 
     var body: some View {
-        HStack(spacing: SettingsMetrics.iconSpacing) {
-            SettingsIcon(systemName: icon, tint: tint)
-            VStack(alignment: .leading, spacing: 2) {
-                titleLine
-                if let subtitle {
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+        VStack(alignment: .leading, spacing: 2) {
+            titleLine
+            if let subtitle {
+                Text(subtitle)
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -245,10 +215,40 @@ private struct SettingsRowButtonBody: View {
     }
 }
 
+/// A capsule button on glass (Sign out): a faint fill, its text in the primary colour or red.
+struct SettingsGlassButtonStyle: ButtonStyle {
+    var destructive = false
+
+    func makeBody(configuration: ButtonStyleConfiguration) -> some View {
+        SettingsGlassButtonBody(configuration: configuration, destructive: destructive)
+    }
+}
+
+private struct SettingsGlassButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    let destructive: Bool
+
+    private var pressed: Bool { configuration.isPressed }
+    private var textColor: Color { destructive ? SettingsTint.destructive : Color.primary }
+
+    var body: some View {
+        configuration.label
+            .font(.headline)
+            .foregroundColor(textColor)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 11)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(Capsule().fill(Color.primary.opacity(pressed ? 0.16 : 0.1)))
+            .contentShape(Capsule())
+            .scaleEffect(pressed ? 0.97 : 1)
+            .animation(.spring(response: 0.25, dampingFraction: 0.7), value: pressed)
+    }
+}
+
 /// A switch. The whole row flips it, not only the switch.
 struct SettingsToggleRow: View {
-    let icon: String
-    let tint: Color
     let title: String
     var subtitle: String? = nil
     var badge: String? = nil
@@ -256,7 +256,7 @@ struct SettingsToggleRow: View {
 
     var body: some View {
         Toggle(isOn: $isOn) {
-            SettingsRowLabel(icon: icon, tint: tint, title: title, subtitle: subtitle, badge: badge)
+            SettingsRowLabel(title: title, subtitle: subtitle, badge: badge)
         }
         .toggleStyle(AccentToggleStyle())
         .settingsRowFrame()
@@ -274,19 +274,19 @@ struct SettingsToggleRow: View {
 
 /// A title with its value on the right.
 struct SettingsValueRow: View {
-    let icon: String
-    let tint: Color
     let title: String
     let value: String
 
     var body: some View {
-        HStack(spacing: 8) {
-            SettingsRowLabel(icon: icon, tint: tint, title: title)
+        HStack(spacing: 12) {
+            SettingsRowLabel(title: title)
+                .layoutPriority(1)
             Spacer(minLength: 8)
             Text(value)
                 .font(.body.monospacedDigit())
                 .foregroundColor(.secondary)
-                .lineLimit(1)
+                .multilineTextAlignment(.trailing)
+                .lineLimit(2)
         }
         .settingsRowFrame()
         .accessibilityElement(children: .combine)
@@ -295,8 +295,6 @@ struct SettingsValueRow: View {
 
 /// A row that does something when tapped.
 struct SettingsButtonRow: View {
-    let icon: String
-    let tint: Color
     let title: String
     var subtitle: String? = nil
     var destructive = false
@@ -305,7 +303,7 @@ struct SettingsButtonRow: View {
     var body: some View {
         Button(role: destructive ? ButtonRole.destructive : nil, action: action) {
             HStack(spacing: 8) {
-                SettingsRowLabel(icon: icon, tint: tint, title: title, subtitle: subtitle, destructive: destructive)
+                SettingsRowLabel(title: title, subtitle: subtitle, destructive: destructive)
                 Spacer(minLength: 8)
             }
             .settingsRowFrame()
@@ -316,15 +314,11 @@ struct SettingsButtonRow: View {
 
 /// A row that opens a page.
 struct SettingsLinkRow<Destination: View>: View {
-    let icon: String
-    let tint: Color
     let title: String
     var subtitle: String? = nil
     let destination: () -> Destination
 
-    init(icon: String, tint: Color, title: String, subtitle: String? = nil, @ViewBuilder destination: @escaping () -> Destination) {
-        self.icon = icon
-        self.tint = tint
+    init(title: String, subtitle: String? = nil, @ViewBuilder destination: @escaping () -> Destination) {
         self.title = title
         self.subtitle = subtitle
         self.destination = destination
@@ -333,7 +327,7 @@ struct SettingsLinkRow<Destination: View>: View {
     var body: some View {
         NavigationLink(destination: destination()) {
             HStack(spacing: 8) {
-                SettingsRowLabel(icon: icon, tint: tint, title: title, subtitle: subtitle)
+                SettingsRowLabel(title: title, subtitle: subtitle)
                 Spacer(minLength: 8)
                 SettingsChevron()
             }
@@ -354,16 +348,24 @@ struct SettingsChevron: View {
     }
 }
 
-/// A level from `range`, set with a slider under the row's title, shown as a percentage on
-/// the right.
+/// A level from `range`: the title with the level as a percentage on the right, and an
+/// accent slider under them, full width.
 struct SettingsSliderRow: View {
-    let icon: String
-    let tint: Color
     let title: String
     var subtitle: String? = nil
     @Binding var value: Double
     let range: ClosedRange<Double>
     var step: Double = 0.05
+    @EnvironmentObject private var theme: Theme
+
+    // Written out: the private environment object would make the memberwise init private.
+    init(title: String, subtitle: String? = nil, value: Binding<Double>, range: ClosedRange<Double>, step: Double = 0.05) {
+        self.title = title
+        self.subtitle = subtitle
+        self._value = value
+        self.range = range
+        self.step = step
+    }
 
     private var percent: Int {
         let clamped = min(range.upperBound, max(range.lowerBound, value))
@@ -371,23 +373,33 @@ struct SettingsSliderRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                SettingsRowLabel(icon: icon, tint: tint, title: title, subtitle: subtitle)
-                Spacer(minLength: 8)
-                Text("\(percent)%")
-                    .font(.body.monospacedDigit())
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-                    .accessibilityHidden(true)
-            }
-            Slider(value: $value, in: range, step: step) {
-                Text(title)
-            }
-            .padding(.leading, SettingsMetrics.iconSide + SettingsMetrics.iconSpacing)
-            .accessibilityValue("\(percent) percent")
+        VStack(alignment: .leading, spacing: 8) {
+            header
+            slider
         }
         .settingsRowFrame()
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            SettingsRowLabel(title: title, subtitle: subtitle)
+            Spacer(minLength: 8)
+            Text("\(percent)%")
+                .font(.subheadline.weight(.semibold).monospacedDigit())
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var slider: some View {
+        Slider(value: $value, in: range, step: step, label: {
+            Text(title)
+        }, onEditingChanged: { editing in
+            if !editing { Haptics.selection() }
+        })
+        .tint(theme.accent)
+        .accessibilityValue("\(percent) percent")
     }
 }
 
@@ -399,10 +411,8 @@ struct SettingsOption: Identifiable {
     var id: String { tag }
 }
 
-/// A row that opens a menu of choices, the current one shown on the right.
+/// A row that opens a menu of choices; the current one shows in a pill on the right.
 struct SettingsMenuRow: View {
-    let icon: String
-    let tint: Color
     let title: String
     let options: [SettingsOption]
     @Binding var selection: String
@@ -427,16 +437,28 @@ struct SettingsMenuRow: View {
 
     private var menuLabel: some View {
         HStack(spacing: 8) {
-            SettingsRowLabel(icon: icon, tint: tint, title: title)
+            SettingsRowLabel(title: title)
             Spacer(minLength: 8)
-            Text(currentTitle)
-                .font(.body)
-                .foregroundColor(.secondary)
-                .lineLimit(1)
-            SettingsChevron(systemName: "chevron.up.chevron.down")
+            pill
         }
         .settingsRowFrame()
         .contentShape(Rectangle())
+    }
+
+    private var pill: some View {
+        HStack(spacing: 5) {
+            Text(currentTitle)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.caption2.weight(.bold))
+                .foregroundColor(.secondary)
+        }
+        .foregroundColor(.primary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Capsule().fill(Color.primary.opacity(0.1)))
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5))
     }
 }
 
@@ -485,7 +507,7 @@ struct SettingsSegmented: View {
                 .minimumScaleFactor(0.8)
         }
         .foregroundColor(selected ? Color.primary : Color.secondary)
-        .frame(maxWidth: .infinity, minHeight: 34)
+        .frame(maxWidth: .infinity, minHeight: 40)
         .background(highlight(selected))
         .contentShape(Capsule())
     }
@@ -495,6 +517,8 @@ struct SettingsSegmented: View {
         if selected {
             Capsule()
                 .fill(Color.primary.opacity(0.16))
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+                .shadow(color: Color.black.opacity(0.15), radius: 4, x: 0, y: 2)
                 .matchedGeometryEffect(id: "segment", in: highlightSpace)
         }
     }
@@ -535,6 +559,10 @@ struct AccentPreview: View {
         .background(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .fill(Color.primary.opacity(0.06))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
         )
         .animation(animation, value: theme.choice)
         .animation(animation, value: theme.custom)
@@ -610,7 +638,7 @@ struct AccentSwatchGrid: View {
     }
 
     var body: some View {
-        LazyVGrid(columns: columns, spacing: 14) {
+        LazyVGrid(columns: columns, spacing: 16) {
             ForEach(choices) { choice in
                 swatchButton(choice)
             }
@@ -630,7 +658,7 @@ struct AccentSwatchGrid: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, minHeight: 44)
         }
         .buttonStyle(PressableStyle(scale: 0.9))
         .accessibilityLabel(choice.title)
@@ -668,12 +696,13 @@ private struct AccentSwatch: View {
 
     var body: some View {
         swatchFill
-            .frame(width: 34, height: 34)
+            .frame(width: 36, height: 36)
             .overlay(Circle().strokeBorder(Color.white.opacity(0.15), lineWidth: 0.5))
             .overlay(check)
+            .shadow(color: Color.black.opacity(0.18), radius: 3, x: 0, y: 1)
             .padding(4)
             .overlay(ring)
-            .scaleEffect(selected ? 1.0 : 0.94)
+            .scaleEffect(selected ? 1.0 : 0.92)
     }
 
     @ViewBuilder
