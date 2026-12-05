@@ -76,9 +76,12 @@ struct CollectionView: View {
         ZStack {
             if let c = collection {
                 List {
-                    header(c).listRowSeparator(.hidden)
+                    header(c)
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
                     ForEach(Array(c.tracks.enumerated()), id: \.offset) { i, t in
                         songRow(t, at: i, in: c)
+                            .listRowBackground(Color.clear)
                     }
                     if loadingMore {
                         HStack {
@@ -200,10 +203,10 @@ struct CollectionView: View {
     }
 
     private var emptyHint: String {
-        if fixedTitle == LibraryKind.likedSongs.title { return "Songs you like on YouTube Music show up here." }
-        if fixedTitle == LibraryKind.savedSongs.title { return "Songs you like, and the songs of albums and playlists you save, show up here." }
-        if fixedTitle == LibraryKind.history.title { return "Songs you play on YouTube Music show up here." }
-        return isAlbum ? "This album has no songs to play." : "This playlist is empty."
+        if fixedTitle == LibraryKind.likedSongs.title { return "Liked on YouTube Music" }
+        if fixedTitle == LibraryKind.savedSongs.title { return "Saved on YouTube Music" }
+        if fixedTitle == LibraryKind.history.title { return "Played on YouTube Music" }
+        return isAlbum ? "No songs to play" : "Empty playlist"
     }
 
     private func header(_ c: MusicCollection) -> some View {
