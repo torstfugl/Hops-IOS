@@ -362,8 +362,11 @@ private struct SyncedLyricsTimeline: View {
     let prepared: PreparedLyrics
     /// When the reader last dragged the lyrics: auto-scroll waits a few seconds after it.
     @State private var draggedAt = Date.distantPast
-    /// Smooths the song's time from frame to frame.
+    /// Smooths the song's time from frame to frame. A reference, not observed: advancing it
+    /// while the timeline draws is not a change of state.
     @State private var smoother = LyricClock()
+    /// The line being sung is still moving (a line-synced line until it settles): 60 fps.
+    @State private var moving = true
     /// Watched so a seek while paused (no timeline ticks then) still moves the highlight.
     @ObservedObject var clock: PlaybackClock
     @ObservedObject var player: PlayerService
@@ -382,9 +385,17 @@ private struct SyncedLyricsTimeline: View {
     /// for line timing, so the highlight lands with the voice rather than after it.
     private var leadMs: Int { lyrics.sync == .word ? 150 : 115 }
 
-    /// Every frame: words are swept letter by letter on line-synced lyrics too (their timing
-    /// estimated). Only the line being sung redraws, and a line-synced one stops once still.
-    private var frameInterval: Double { 1.0 / 60.0 }
+    /// Every frame while the line being sung moves: words are swept letter by letter on
+    /// line-synced lyrics too (their timing estimated). Once a line-synced line is still,
+    /// 30 (only a break's dots and the next line's start are left to follow).
+    private var frameInterval: Double { (lyrics.sync == .word || moving) ? 1.0 / 60.0 : 1.0 / 30.0 }
+
+    /// Whether the line being sung at `ms` still moves.
+    private func isMoving(ms: Int, active: Int?) -> Bool {
+        guard let i = active, i >= 0, i < prepared.lines.count else { return false }
+        let line = prepared.lines[i]
+        return line.lineSynced && ms < line.settleMs
+    }
 
     private var follow: Animation? {
         reduceMotion ? nil : Animation.spring(response: 0.6, dampingFraction: 0.86)
@@ -401,6 +412,7 @@ private struct SyncedLyricsTimeline: View {
 
     private func scroller(ms: Int) -> some View {
         let active = lyrics.activeIndex(at: ms)
+        let nowMoving = isMoving(ms: ms, active: active)
         return ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
                 lineStack(ms: ms, active: active)
@@ -412,9 +424,12 @@ private struct SyncedLyricsTimeline: View {
                 let target = scrollTarget(new)
                 withAnimation(follow) { proxy.scrollTo(target, anchor: Self.anchor) }
             }
+            // After the update, not during it: the frame rate follows the line being sung.
+            .onChange(of: nowMoving) { moving = $0 }
             // Opened mid-song: start at the line being sung, not at the top.
             // (On the next turn of the run loop: before layout, iOS 16 often ignores it.)
             .onAppear {
+                moving = nowMoving
                 let target = scrollTarget(active)
                 DispatchQueue.main.async { proxy.scrollTo(target, anchor: Self.anchor) }
             }
@@ -482,8 +497,9 @@ private struct SyncedLyricsTimeline: View {
 /// The song's time for the lyrics, smooth from frame to frame. The player's own clock is
 /// right on average but can arrive in steps (it follows the audio's buffers), and a letter's
 /// rise lasts a few frames: the time shown runs on with the wall clock between frames and
-/// is pulled a little toward the player's each frame. A jump (a seek, a stall, a pause, a
-/// gap between frames) is followed at once.
+/// is pulled toward the player's (by the time elapsed, so alike at any frame rate), never
+/// backwards. A jump (a seek, a stall, a pause, a gap between frames) is followed at once.
+/// Not observable on purpose: the timeline advances it as it draws.
 final class LyricClock {
     private var shown: Double = -1
     private var wall: Double = 0
@@ -504,7 +520,9 @@ final class LyricClock {
             shown = raw
             return raw
         }
-        shown = predicted + error * 0.15
+        // 15% of the error per 60th of a second.
+        let pull = 1 - pow(0.85, dt * 60)
+        shown = max(shown, predicted + error * pull)
         return shown
     }
 }
@@ -527,7 +545,9 @@ private struct LyricLineView: View, Equatable {
     nonisolated static func == (a: LyricLineView, b: LyricLineView) -> Bool {
         guard a.index == b.index, a.rel == b.rel, a.ms == b.ms else { return false }
         guard a.reduceMotion == b.reduceMotion, a.waves == b.waves, a.metrics == b.metrics else { return false }
-        guard a.line.line.start == b.line.line.start, a.line.line.text == b.line.line.text else { return false }
+        guard a.line.line.start == b.line.line.start, a.line.line.dur == b.line.line.dur,
+              a.line.line.text == b.line.line.text else { return false }
+        guard a.line.lineSynced == b.line.lineSynced, a.line.settleMs == b.line.settleMs else { return false }
         return a.line.groups.count == b.line.groups.count && a.line.backing.count == b.line.backing.count
     }
 
