@@ -288,7 +288,7 @@ struct NowPlayingView: View {
                     .font(.subheadline.weight(.semibold)).textCase(nil)
                 }
             } footer: {
-                if upcoming.isEmpty { Text("Nothing queued. Autoplay adds similar songs when this runs out.").font(.footnote) }
+                if upcoming.isEmpty { Text("Nothing queued").font(.footnote) }
             }
         }
         .listStyle(.plain)

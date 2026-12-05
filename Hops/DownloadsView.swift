@@ -161,7 +161,7 @@ struct DownloadsView: View {
     }
 
     private var emptyHint: String {
-        "Choose Download in a song's menu, or on an album or playlist, to play it without a connection."
+        "Downloaded songs play offline"
     }
 
     /// "12 songs, 48 MB" and, while some are on their way, how many.
@@ -374,7 +374,7 @@ struct DownloadsSettingsSection: View {
         } header: {
             Text("Downloads")
         } footer: {
-            Text("Downloaded songs play without a connection, from Library › Downloads. Turning downloads off hides the Download buttons; songs already downloaded stay until you remove them.")
+            Text("Downloaded songs play offline.")
         }
     }
 
@@ -383,7 +383,7 @@ struct DownloadsSettingsSection: View {
             .confirmationDialog("Remove all downloads?", isPresented: $confirmRemoveAll, titleVisibility: .visible) {
                 Button("Remove all downloads", role: .destructive) { removeAll() }
             } message: {
-                Text("The downloaded songs are deleted from this iPhone. They still play with a connection.")
+                Text("They can still stream online.")
             }
     }
 
@@ -406,7 +406,7 @@ struct OfflineDownloadsLink: View {
     var body: some View {
         if enabled && !store.items.isEmpty {
             NavigationLink(value: Route.downloads) {
-                Label("Play your downloads", systemImage: "arrow.down.circle")
+                Label("Play downloads", systemImage: "arrow.down.circle")
             }
             .buttonStyle(.bordered)
         }

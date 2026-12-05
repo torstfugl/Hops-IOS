@@ -74,7 +74,7 @@ struct LoginWebView: UIViewRepresentable {
                         if let self, let web { self.check(web, attempt: attempt + 1) }
                     }
                 } else {
-                    DispatchQueue.main.async { self.onFailure("Google's sign-in finished, but no session came back. Try again.") }
+                    DispatchQueue.main.async { self.onFailure("Sign-in failed. Try again.") }
                 }
             }
         }

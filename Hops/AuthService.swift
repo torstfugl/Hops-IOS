@@ -40,7 +40,7 @@ final class AuthService: ObservableObject {
     func signIn(cookie: String) async throws {
         let session = try await YTMClient.shared.makeSession(fromCookie: cookie)
         guard let data = try? JSONEncoder().encode(session), Keychain.save(data) else {
-            throw PlaybackError.network("Signed in, but the phone wouldn't save the session in its Keychain.")
+            throw PlaybackError.network("Couldn't save the sign-in. Try again.")
         }
         await YTMClient.shared.setSession(session)
         signedIn = true

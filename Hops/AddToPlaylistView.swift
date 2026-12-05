@@ -29,12 +29,12 @@ struct AddToPlaylistView: View {
                 .alert("Already there", isPresented: $showDuplicate, presenting: duplicate) { card in
                     duplicateButtons(card)
                 } message: { card in
-                    Text("“\(track.title)” is already in “\(card.title)”. Add it anyway?")
+                    Text("“\(track.title)” is already in “\(card.title)”")
                 }
                 .alert("New playlist", isPresented: $naming) {
                     nameButtons
                 } message: {
-                    Text("A private playlist with “\(track.title)” in it.")
+                    Text("Private playlist")
                 }
         }
         .presentationDetents([.medium, .large])
@@ -69,7 +69,7 @@ struct AddToPlaylistView: View {
                     .disabled(busy != nil)
             }
             if cards.isEmpty {
-                Text("You have no playlists of your own yet.")
+                Text("No playlists yet")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -182,7 +182,7 @@ struct AddToPlaylistView: View {
             } catch {
                 busy = nil
                 Haptics.failure()
-                banner = "Couldn't make the playlist. " + friendlyMessage(error)
+                banner = "Couldn't create playlist. " + friendlyMessage(error)
             }
         }
     }

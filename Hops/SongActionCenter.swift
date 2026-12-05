@@ -62,10 +62,10 @@ final class SongActionCenter: ObservableObject {
 
     var signedIn: Bool { auth?.signedIn ?? false }
 
-    /// False, with a toast saying how to sign in, when signed out.
+    /// False, with a toast asking to sign in, when signed out.
     private func requireSignIn(_ what: String) -> Bool {
         if signedIn { return true }
-        toasts?.show("Sign in to \(what): Library › Sign in", icon: "person.crop.circle.badge.exclamationmark")
+        toasts?.show("Sign in to \(what)", icon: "person.crop.circle.badge.exclamationmark")
         return false
     }
 
@@ -116,7 +116,7 @@ final class SongActionCenter: ObservableObject {
         } catch {
             // Roll back, unless another change has replaced this one meanwhile.
             if latestChange[id] == change { ratings[id] = before }
-            failure(wasLiked ? "Couldn't remove the like" : "Couldn't like “\(track.title)”", error)
+            failure(wasLiked ? "Couldn't remove like" : "Couldn't like “\(track.title)”", error)
             return .failed
         }
     }
@@ -169,7 +169,7 @@ final class SongActionCenter: ObservableObject {
             return .done
         } catch {
             if latestChange[id] == change { ratings[id] = before }
-            failure(wasDisliked ? "Couldn't remove the dislike" : "Couldn't dislike “\(track.title)”", error)
+            failure(wasDisliked ? "Couldn't remove dislike" : "Couldn't dislike “\(track.title)”", error)
             return .failed
         }
     }
@@ -251,7 +251,7 @@ final class SongActionCenter: ObservableObject {
         _ = try await YTMClient.shared.createPlaylist(title: title, videoIds: [track.id])
         playlistCache = nil
         let shown = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        toasts?.show("Added to new playlist “\(shown)”", icon: "text.badge.plus")
+        toasts?.show("Added to “\(shown)”", icon: "text.badge.plus")
     }
 
     /// Takes `track` (a row of the playlist, with its entry id) out of `playlistId`.
@@ -279,11 +279,11 @@ final class SongActionCenter: ObservableObject {
             guard player.current?.id == playingBefore else { return .skipped }
             let rest: [Track] = songs.filter { $0.id != track.id }
             player.playCollection([track] + rest, shuffled: false)
-            toasts?.show("Radio: songs like “\(track.title)”", icon: "dot.radiowaves.left.and.right")
+            toasts?.show("Radio for “\(track.title)”", icon: "dot.radiowaves.left.and.right")
             return .done
         } catch {
             if isCancellation(error) { return .skipped }
-            failure("Couldn't start the radio", error)
+            failure("Couldn't start radio", error)
             return .failed
         }
     }

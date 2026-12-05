@@ -328,7 +328,7 @@ final class DownloadStore: ObservableObject {
             cancel(id)
         }
         if stopped {
-            failure = (id: UUID(), message: "Downloads stopped while Hops was in the background.")
+            failure = (id: UUID(), message: "Downloads stopped in the background")
         }
         endBackground()
     }
@@ -1183,16 +1183,16 @@ private enum DownloadJob {
         if isDiskFull(error) { return "Not enough free space." }
         if let error = error as? DownloadError {
             switch error {
-            case .noStream: return "YouTube gave no stream that can be saved."
-            case .expired: return "YouTube stopped serving it."
-            case .http(let status): return "YouTube answered HTTP \(status)."
-            case .shortRead, .incomplete: return "The download was incomplete."
-            case .changed: return "YouTube changed the file mid-download."
-            case .badURL: return "YouTube gave a bad address."
-            case .cannotWrite: return "Couldn't write the file."
-            case .encrypted: return "YouTube encrypts this song's stream; it can't be saved."
-            case .badPlaylist: return "YouTube sent a broken playlist."
-            case .unsupportedFormat: return "YouTube sent it in a form Hops can't save."
+            case .noStream: return "This song can't be downloaded."
+            case .expired: return "Try again."
+            case .http: return "YouTube refused it."
+            case .shortRead, .incomplete: return "Download incomplete."
+            case .changed: return "Try again."
+            case .badURL: return "Try again."
+            case .cannotWrite: return "Couldn't save the file."
+            case .encrypted: return "This song can't be downloaded."
+            case .badPlaylist: return "Try again."
+            case .unsupportedFormat: return "This song can't be downloaded."
             }
         }
         if let error = error as? PlaybackError {
@@ -1203,7 +1203,7 @@ private enum DownloadJob {
             switch url.code {
             case .notConnectedToInternet, .dataNotAllowed: return "You're offline."
             case .timedOut: return "The connection timed out."
-            default: return "The connection failed."
+            default: return "Connection failed."
             }
         }
         return "Something went wrong."

@@ -31,7 +31,7 @@ struct Session: Codable, Equatable {
             let hex = digest.map { String(format: "%02x", $0) }.joined()
             parts.append("\(scheme) \(ts)_\(hex)")
         }
-        guard !parts.isEmpty else { throw PlaybackError.network("The sign-in has no SAPISID cookie.") }
+        guard !parts.isEmpty else { throw PlaybackError.network("Sign in again.") }
         return parts.joined(separator: " ")
     }
 

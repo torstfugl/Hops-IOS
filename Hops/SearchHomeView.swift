@@ -56,7 +56,7 @@ struct SearchHomeView: View {
                     .fadeIn(delay: 0.06)
             }
             browseSection(title: "Moods & moments",
-                          subtitle: "Find something for right now",
+                          subtitle: nil,
                           items: SearchBrowseCatalog.moods,
                           delay: 0.12)
             // By place, not by id: a shelf read back from disk gets a new id every time, and the
@@ -220,7 +220,7 @@ struct SearchHomeIntroCard: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Search YouTube Music")
                         .font(.headline)
-                    Text("Songs, albums, artists and playlists. Or start from a mood or genre below. Your recent searches will show up here.")
+                    Text("Songs, albums, artists and playlists")
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -371,7 +371,7 @@ struct SearchListenAgainShelf: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SearchHomeHeader(title: "Listen again", subtitle: "Played lately on this iPhone")
+            SearchHomeHeader(title: "Listen again")
                 .padding(.horizontal, 16)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 12) {

@@ -31,7 +31,7 @@ extension YTMClient {
     func album(_ id: String) async throws -> MusicCollection {
         let v = try await webCall("browse", ["browseId": id])
         guard let parsed = Self.collection(v, id: id, isAlbum: true) else {
-            throw PlaybackError.network("YouTube Music returned an empty album.")
+            throw PlaybackError.network("Couldn't load the album.")
         }
         return parsed.0
     }
@@ -51,7 +51,7 @@ extension YTMClient {
         let browse = id.hasPrefix("VL") ? id : "VL" + id
         let v = try await webCall("browse", ["browseId": browse], signedIn: signedIn)
         guard let parsed = Self.collection(v, id: id, isAlbum: false) else {
-            throw PlaybackError.network("YouTube Music returned an empty playlist.")
+            throw PlaybackError.network("Couldn't load the playlist.")
         }
         return parsed
     }
@@ -98,7 +98,7 @@ extension YTMClient {
 
     func artist(_ id: String) async throws -> ArtistPage {
         let v = try await webCall("browse", ["browseId": id])
-        guard var page = Self.artistPage(v) else { throw PlaybackError.network("YouTube Music returned an empty artist page.") }
+        guard var page = Self.artistPage(v) else { throw PlaybackError.network("Couldn't load the artist.") }
         // The top songs are this artist's, when their rows don't link one.
         let own = id.hasPrefix("MPLA") ? String(id.dropFirst(4)) : id
         for i in page.top.indices where page.top[i].artistId == nil {

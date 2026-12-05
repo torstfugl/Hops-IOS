@@ -121,7 +121,7 @@ extension YTMClient {
     }
 
     private func requireSignIn() throws {
-        guard isSignedIn else { throw PlaybackError.network("Sign in to see your library.") }
+        guard isSignedIn else { throw PlaybackError.network("Sign in required.") }
     }
 
     static func gridNext(_ grid: JSON) -> String? {

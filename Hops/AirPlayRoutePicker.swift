@@ -70,10 +70,6 @@ struct AirPlaySheet: View {
                 .frame(width: 64, height: 64)
                 .accessibilityLabel("AirPlay")
                 .accessibilityHint("Chooses where the audio plays")
-            Text("Choose a speaker, AirPlay device or headphones.")
-                .font(.footnote)
-                .foregroundColor(.white.opacity(0.6))
-                .multilineTextAlignment(.center)
             Button("Done") { dismiss() }
                 .font(.body.weight(.semibold))
         }

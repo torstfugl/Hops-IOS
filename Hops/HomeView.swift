@@ -157,7 +157,7 @@ struct HomeView: View {
         let ok = await fetch("", nil, retries: 1)
         if ok, gen == generation, !Task.isCancelled { schedulePrefetch(gen) }
         if !ok, gen == generation, !Task.isCancelled, shown != nil {
-            toasts?.show("Offline: showing your last Home", icon: "wifi.slash")
+            toasts?.show("Offline: showing saved Home", icon: "wifi.slash")
         }
     }
 
@@ -203,7 +203,7 @@ struct HomeView: View {
         let ok = await fetch(selected, params(for: selected))
         if !ok && hadPage {
             Haptics.failure()
-            toasts?.show("Couldn't refresh Home", icon: "exclamationmark.triangle.fill")
+            toasts?.show("Couldn't refresh", icon: "exclamationmark.triangle.fill")
         }
     }
 

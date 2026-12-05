@@ -86,7 +86,7 @@ actor YTMClient {
         let (data, _) = try await send(req)
         let html = String(decoding: data, as: UTF8.self)
         guard html.contains("\"USER_SESSION_ID\":\"") else {
-            throw PlaybackError.network("YouTube didn't recognise a signed-in session. Try again.")
+            throw PlaybackError.network("Sign-in failed. Try again.")
         }
         // "<page>||<user>" for a brand channel, "<user>||" for the account's own.
         var pageId: String?
@@ -138,7 +138,7 @@ actor YTMClient {
                 .first { $0.name == "__Secure-YEC" && !$0.value.isEmpty }?.value
         }
         guard let v = fromCookie ?? between(html, "\"VISITOR_DATA\":\"", "\""), !v.isEmpty else {
-            throw PlaybackError.network("Couldn't get a YouTube visitor ID.")
+            throw PlaybackError.network("Couldn't reach YouTube.")
         }
         visitor = v
         version = between(html, "\"INNERTUBE_CLIENT_VERSION\":\"", "\"")

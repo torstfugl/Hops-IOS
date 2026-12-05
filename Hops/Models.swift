@@ -39,7 +39,7 @@ enum PlaybackError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .refused(let why): return why
-        case .noStream: return "YouTube gave no audio stream for this song."
+        case .noStream: return "This song isn't available."
         case .network(let why): return why
         }
     }
@@ -62,7 +62,7 @@ enum AccountError: LocalizedError {
         switch self {
         case .signInRequired: return "Sign in to do that"
         case .rejected: return "YouTube Music rejected the change."
-        case .noPlaylist: return "YouTube Music did not return the new playlist."
+        case .noPlaylist: return "Try again."
         case .emptyTitle: return "Give the playlist a name."
         case .notInPlaylist: return "This song can't be removed from here."
         }
@@ -107,9 +107,9 @@ func friendlyMessage(_ error: Error) -> String {
     case .notConnectedToInternet, .dataNotAllowed:
         return offlineMessage
     case .networkConnectionLost:
-        return "The connection dropped. Try again."
+        return "Connection lost."
     case .timedOut:
-        return "YouTube Music took too long to answer."
+        return "Timed out."
     default:
         return error.localizedDescription
     }

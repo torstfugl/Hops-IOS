@@ -216,7 +216,7 @@ struct SearchView: View {
     }
 
     private var noResultsHint: String {
-        filter == .all ? "Check the spelling, or try other words." : "Try another filter, or check the spelling."
+        filter == .all ? "Try other words" : "Try another filter"
     }
 
     // MARK: Suggestions and history
@@ -307,7 +307,7 @@ struct SearchView: View {
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel("Edit “\(s)”")
-                .accessibilityHint("Puts the suggestion in the search field")
+                .accessibilityHint("Fills the search field")
             }
         }
         .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 8))
