@@ -80,6 +80,10 @@ enum LetterWave {
     /// Letters of a word held longer than this (s) swell to `swell` at the crest.
     static let longWord = 1.5
     static let swell = 1.11
+    /// The desktop's lifts and pops are em of 48 pt type on a monitor; a phone's lyrics are
+    /// about 30 pt, where the same em is little more than a point and the wave reads flat.
+    /// This brings them back to about the desktop's height in points.
+    static let phoneGain = 1.6
 
     /// `letter_waves`: each letter starts as the sweep's soft edge first touches it and
     /// crests as it is fully lit. A word without timing (`dur` 0) hops as one.
@@ -137,7 +141,7 @@ enum LetterWave {
         scales.reserveCapacity(n)
         for beat in beats {
             let f = float(e, beat: beat, long: long)
-            lifts.append(CGFloat(f.lift) * size)
+            lifts.append(CGFloat(f.lift * phoneGain) * size)
             scales.append(CGFloat(f.scale))
         }
         return LetterPose(lifts: lifts, scales: scales)
@@ -328,7 +332,7 @@ struct KaraokeLetters: View {
         if litStrength > 0.001 && !sweep.isUnlit {
             if sweep.glow > 0.3 {
                 litLetters
-                    .shadow(color: .white.opacity(0.5), radius: CGFloat(sweep.glow))
+                    .shadow(color: .white.opacity(LyricSweep.glowOpacity), radius: CGFloat(sweep.glow))
                     .opacity(litStrength)
             } else {
                 litLetters

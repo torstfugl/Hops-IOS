@@ -1,3 +1,4 @@
+import QuartzCore
 import SwiftUI
 
 /// Loads lyrics for the song that's playing and keeps the last few.
@@ -168,8 +169,11 @@ struct LyricMetrics: Equatable {
     var rowSpacing: CGFloat { (size * 0.1).rounded() }
     /// Background vocals: a little under the desktop's three quarters of the line.
     var backingSize: CGFloat { (size * 0.7).rounded() }
-    /// The glow on a word being sung (0.8 rem).
-    var glow: Double { Double(size) * 0.27 }
+    /// The glow on a word being sung: the desktop's `drop-shadow(0 0 0.8rem)` is a blur of
+    /// sigma 0.4 rem, about 6 pt; a SwiftUI shadow's radius is about its sigma, so 0.2 of
+    /// the type size gives the same ~6 pt here (0.27, as before, spread it a third wider
+    /// and fainter).
+    var glow: Double { Double(size) * 0.2 }
 
     static func forWidth(_ width: CGFloat, typeScale: CGFloat) -> LyricMetrics {
         let base = min(44, max(26, width * 0.092))
@@ -326,8 +330,8 @@ private struct PlainLyricsView: View {
 /// sung bright and full size near the upper third, word by word when the source times its
 /// words, the others dimmer, smaller and softer the further they are from it.
 ///
-/// The timeline only runs while music plays (60 fps for a word-by-word sweep, 30 for line
-/// timing). Paused, the view still redraws when the clock moves (a seek), so the highlighted
+/// The timeline only runs while music plays, at 60 fps (words are swept letter by letter,
+/// on line-synced lyrics by estimated timing). Paused, the view still redraws when the clock moves (a seek), so the highlighted
 /// line follows it. Each line redraws only when its own state changes; only the line being
 /// sung follows the time from frame to frame.
 private struct SyncedLyricsView: View {
@@ -358,9 +362,11 @@ private struct SyncedLyricsTimeline: View {
     let prepared: PreparedLyrics
     /// When the reader last dragged the lyrics: auto-scroll waits a few seconds after it.
     @State private var draggedAt = Date.distantPast
-    /// A line-synced line's words are rippling in: the clock runs at 60 fps meanwhile.
-    @State private var cascading = false
-    @State private var cascadeRun = 0
+    /// Smooths the song's time from frame to frame. A reference, not observed: advancing it
+    /// while the timeline draws is not a change of state.
+    @State private var smoother = LyricClock()
+    /// The line being sung is still moving (a line-synced line until it settles): 60 fps.
+    @State private var moving = true
     /// Watched so a seek while paused (no timeline ticks then) still moves the highlight.
     @ObservedObject var clock: PlaybackClock
     @ObservedObject var player: PlayerService
@@ -379,7 +385,17 @@ private struct SyncedLyricsTimeline: View {
     /// for line timing, so the highlight lands with the voice rather than after it.
     private var leadMs: Int { lyrics.sync == .word ? 150 : 115 }
 
-    private var frameInterval: Double { (lyrics.sync == .word || cascading) ? 1.0 / 60.0 : 1.0 / 30.0 }
+    /// Every frame while the line being sung moves: words are swept letter by letter on
+    /// line-synced lyrics too (their timing estimated). Once a line-synced line is still,
+    /// 30 (only a break's dots and the next line's start are left to follow).
+    private var frameInterval: Double { (lyrics.sync == .word || moving) ? 1.0 / 60.0 : 1.0 / 30.0 }
+
+    /// Whether the line being sung at `ms` still moves.
+    private func isMoving(ms: Int, active: Int?) -> Bool {
+        guard let i = active, i >= 0, i < prepared.lines.count else { return false }
+        let line = prepared.lines[i]
+        return line.lineSynced && ms < line.settleMs
+    }
 
     private var follow: Animation? {
         reduceMotion ? nil : Animation.spring(response: 0.6, dampingFraction: 0.86)
@@ -390,46 +406,33 @@ private struct SyncedLyricsTimeline: View {
 
     var body: some View {
         TimelineView(.animation(minimumInterval: frameInterval, paused: !player.isPlaying)) { _ in
-            scroller(ms: Int(player.now() * 1000) + leadMs)
+            scroller(ms: Int((smoother.time(raw: player.now(), playing: player.isPlaying) * 1000).rounded()) + leadMs)
         }
     }
 
     private func scroller(ms: Int) -> some View {
         let active = lyrics.activeIndex(at: ms)
+        let nowMoving = isMoving(ms: ms, active: active)
         return ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
                 lineStack(ms: ms, active: active)
                     .simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { _ in draggedAt = Date() })
             }
             .onChange(of: active) { new in
-                startCascade(new)
                 // Hands off while the reader drags; the next line change after 3 s re-centres.
                 guard Date().timeIntervalSince(draggedAt) > 3 else { return }
                 let target = scrollTarget(new)
                 withAnimation(follow) { proxy.scrollTo(target, anchor: Self.anchor) }
             }
+            // After the update, not during it: the frame rate follows the line being sung.
+            .onChange(of: nowMoving) { moving = $0 }
             // Opened mid-song: start at the line being sung, not at the top.
             // (On the next turn of the run loop: before layout, iOS 16 often ignores it.)
             .onAppear {
+                moving = nowMoving
                 let target = scrollTarget(active)
                 DispatchQueue.main.async { proxy.scrollTo(target, anchor: Self.anchor) }
             }
-        }
-    }
-
-    /// A line-synced line just started: 60 fps while its words ripple in (~1.3 s), then
-    /// back to 30.
-    private func startCascade(_ index: Int?) {
-        guard lyrics.sync != .word, let i = index, i >= 0, i < prepared.lines.count else { return }
-        let line = prepared.lines[i]
-        guard line.lineSynced else { return }
-        cascadeRun += 1
-        let run = cascadeRun
-        cascading = true
-        let secs = Double(max(0, line.settleMs - line.line.start)) / 1000 + 0.1
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: UInt64(secs * 1_000_000_000))
-            if cascadeRun == run { cascading = false }
         }
     }
 
@@ -491,6 +494,39 @@ private struct SyncedLyricsTimeline: View {
     }
 }
 
+/// The song's time for the lyrics, smooth from frame to frame. The player's own clock is
+/// right on average but can arrive in steps (it follows the audio's buffers), and a letter's
+/// rise lasts a few frames: the time shown runs on with the wall clock between frames and
+/// is pulled toward the player's (by the time elapsed, so alike at any frame rate), never
+/// backwards. A jump (a seek, a stall, a pause, a gap between frames) is followed at once.
+/// Not observable on purpose: the timeline advances it as it draws.
+final class LyricClock {
+    private var shown: Double = -1
+    private var wall: Double = 0
+
+    /// The time to show (s), for the player's time `raw` (s) now.
+    func time(raw: Double, playing: Bool) -> Double {
+        let now = CACurrentMediaTime()
+        let dt = now - wall
+        wall = now
+        guard raw.isFinite else { return max(0, shown) }
+        guard playing, shown >= 0, dt >= 0, dt < 0.1 else {
+            shown = raw
+            return raw
+        }
+        let predicted = shown + dt
+        let error = raw - predicted
+        if abs(error) > 0.25 {
+            shown = raw
+            return raw
+        }
+        // 15% of the error per 60th of a second.
+        let pull = 1 - pow(0.85, dt * 60)
+        shown = max(shown, predicted + error * pull)
+        return shown
+    }
+}
+
 /// One line. Equatable, so SwiftUI skips redrawing it while nothing it shows has changed:
 /// its text, its place against the line being sung, the type size and, for the line being
 /// sung only, the time.
@@ -509,7 +545,9 @@ private struct LyricLineView: View, Equatable {
     nonisolated static func == (a: LyricLineView, b: LyricLineView) -> Bool {
         guard a.index == b.index, a.rel == b.rel, a.ms == b.ms else { return false }
         guard a.reduceMotion == b.reduceMotion, a.waves == b.waves, a.metrics == b.metrics else { return false }
-        guard a.line.line.start == b.line.line.start, a.line.line.text == b.line.line.text else { return false }
+        guard a.line.line.start == b.line.line.start, a.line.line.dur == b.line.line.dur,
+              a.line.line.text == b.line.line.text else { return false }
+        guard a.line.lineSynced == b.line.lineSynced, a.line.settleMs == b.line.settleMs else { return false }
         return a.line.groups.count == b.line.groups.count && a.line.backing.count == b.line.backing.count
     }
 
@@ -519,6 +557,9 @@ private struct LyricLineView: View, Equatable {
     }
 
     private var isActive: Bool { rel == 0 }
+
+    /// Words not yet sung on the line being sung (the desktop's `dim_alpha` 0.3).
+    static let unlit = 0.3
 
     private var lineAnimation: Animation {
         reduceMotion ? Animation.easeInOut(duration: 0.2) : Animation.spring(response: 0.45, dampingFraction: 0.86)
@@ -545,7 +586,7 @@ private struct LyricLineView: View, Equatable {
             LyricBreakDots(progress: breakProgress, seconds: Double(ms) / 1000, active: isActive,
                            metrics: metrics, reduceMotion: reduceMotion)
         } else if !line.groups.isEmpty {
-            // Line-synced lines too (their words ripple in): laid out by word whether sung
+            // Line-synced lines too (their words timed by estimate): laid out by word whether sung
             // or not, so a line doesn't reflow as it starts.
             wordFlow(line.groups, size: metrics.size, weight: .bold, strength: 1)
         } else if !line.line.text.isEmpty {
@@ -594,7 +635,7 @@ private struct LyricLineView: View, Equatable {
         for t in group.tokens { chars += t.text.count }
         guard chars <= LyricWobble.maxChars else { return (0, 1) }
         let w = LyricWobble.at(Double(ms - first.start) / 1000)
-        return (CGFloat(w.tx) * size, CGFloat(w.sx))
+        return (CGFloat(w.tx * LetterWave.phoneGain) * size, CGFloat(w.sx))
     }
 
     /// The line being sung: unsung words dim, sung ones lit by the sweep, their letters
@@ -606,7 +647,7 @@ private struct LyricLineView: View, Equatable {
             KaraokeLetters(
                 shape: shape,
                 font: font,
-                base: 0.35 * strength,
+                base: LyricLineView.unlit * strength,
                 litOpacity: strength,
                 sweep: LyricSweep.at(ms, token: token, glowRadius: metrics.glow),
                 pose: LetterWave.pose(count: shape.letters.count, token: token, ms: ms, size: size),
@@ -617,7 +658,7 @@ private struct LyricLineView: View, Equatable {
             KaraokeToken(
                 text: token.text,
                 font: font,
-                base: (isActive ? 0.35 : 1) * strength,
+                base: (isActive ? LyricLineView.unlit : 1) * strength,
                 litOpacity: isActive ? strength : 0,
                 sweep: sweep(token)
             )
