@@ -25,7 +25,7 @@ struct LibraryView: View {
             .bottomBarInset()
             .background(AmbientTint(tab: .library))
             .navigationTitle("Library")
-            .onChange(of: auth.epoch) { _ in LibraryCounts.shared.reset() }
+            .onChange(of: auth.epoch) { LibraryCounts.shared.reset(epoch: $0) }
             // On the scroll view, not on the buttons: the card's rows are rebuilt as Recently played changes.
             .confirmationDialog("Clear recently played?", isPresented: $confirmClearRecent, titleVisibility: .visible) {
                 Button("Clear recently played", role: .destructive) {
@@ -75,7 +75,7 @@ struct LibraryView: View {
     @ViewBuilder private var accountSection: some View {
         if auth.expired {
             LibraryAccountCard(icon: "exclamationmark.triangle.fill",
-                               from: SettingsTint.warning, to: SettingsTint.destructive,
+                               from: LibraryTint.warning, to: LibraryTint.destructive,
                                title: "Signed out",
                                subtitle: "YouTube ended the session",
                                buttonTitle: "Sign in again",
@@ -84,7 +84,7 @@ struct LibraryView: View {
                 .fadeIn(delay: 0)
         } else if !auth.signedIn {
             LibraryAccountCard(icon: "person.crop.circle.fill",
-                               from: SettingsTint.account, to: SettingsTint.appearance,
+                               from: LibraryTint.account, to: LibraryTint.appearance,
                                title: "Your library",
                                subtitle: "Likes, playlists, albums and artists",
                                buttonTitle: "Sign in with Google",
@@ -149,6 +149,7 @@ struct LibraryListView: View {
 struct LibraryCardsView: View {
     let kind: LibraryKind
     let loader: () async throws -> [Card]
+    @EnvironmentObject private var auth: AuthService
     @State private var cards: [Card]?
     @State private var error: String?
     /// A pull to refresh that failed: said in a banner, the list already shown stays.
@@ -201,11 +202,12 @@ struct LibraryCardsView: View {
     /// Loads the list, or reloads it keeping the current one on screen until the new one arrives.
     @MainActor private func load() async {
         if cards == nil { error = nil }
+        let epoch: Int = auth.epoch
         do {
             let loaded = try await loader()
             cards = loaded
             error = nil
-            LibraryCounts.shared.note(kind, count: Self.pageCount(loaded))
+            LibraryCounts.shared.note(kind, count: Self.pageCount(loaded), epoch: epoch)
         } catch {
             if isCancellation(error) { return }
             if cards == nil {

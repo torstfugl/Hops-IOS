@@ -3,26 +3,116 @@ import SwiftUI
 // The pieces of the Library tab, in the glass look of Home and the Search home: gradient
 // tiles for the lists, a frosted card of the songs played lately, the sign-in card.
 
+// MARK: Look
+
+// Library's own card, hairline, row highlight and colours (the same look as Settings' cards,
+// kept here so a change to Settings can't change or break Library).
+
+enum LibraryTint {
+    static let account = Color(red: 0.33, green: 0.47, blue: 0.86)
+    static let appearance = Color(red: 0.55, green: 0.40, blue: 0.85)
+    static let warning = Color(red: 0.92, green: 0.60, blue: 0.22)
+    static let destructive = Color(red: 0.88, green: 0.32, blue: 0.32)
+}
+
+/// A rounded frosted glass card holding rows: frosted in dark mode, a solid grouped fill in
+/// light mode (the page behind is almost white).
+struct LibraryCard<Content: View>: View {
+    private let content: Content
+    @Environment(\.colorScheme) private var scheme
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: 22, style: .continuous)
+    }
+
+    private var cardFill: AnyShapeStyle {
+        scheme == .light ? AnyShapeStyle(Color(.secondarySystemBackground)) : AnyShapeStyle(.ultraThinMaterial)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            content
+        }
+        .frame(maxWidth: .infinity)
+        .background(cardFill)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Color.primary.opacity(scheme == .light ? 0.12 : 0.08), lineWidth: 1))
+    }
+}
+
+/// A hairline between a card's rows.
+struct LibraryDivider: View {
+    var inset: CGFloat = 0
+
+    var body: some View {
+        Rectangle()
+            .fill(Color.primary.opacity(0.1))
+            .frame(height: 0.5)
+            .padding(.leading, inset)
+            .accessibilityHidden(true)
+    }
+}
+
+/// A card's rows that are buttons: the row lights up faintly while pressed.
+struct LibraryRowButtonStyle: ButtonStyle {
+    func makeBody(configuration: ButtonStyleConfiguration) -> some View {
+        LibraryRowButtonBody(configuration: configuration)
+    }
+}
+
+private struct LibraryRowButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+
+    private var highlight: Color {
+        Color.primary.opacity(configuration.isPressed ? 0.09 : 0)
+    }
+
+    var body: some View {
+        configuration.label
+            .contentShape(Rectangle())
+            .background(highlight)
+            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
+    }
+}
+
 // MARK: Counts
 
 /// How many playlists, albums and artists the library lists held when last opened, for the
-/// tiles. Only what was already read: nothing is fetched for them. Forgotten on sign-out.
+/// tiles. Only what was already read: nothing is fetched for them. Kept per sign-in epoch, so
+/// a sign-in or sign-out forgets them, and a load that started before one can't bring them back.
 @MainActor
 final class LibraryCounts: ObservableObject {
     static let shared = LibraryCounts()
 
     @Published private(set) var counts: [LibraryKind: Int] = [:]
+    /// The sign-in epoch `counts` belong to.
+    private var epoch = 0
 
     private init() {}
 
-    func note(_ kind: LibraryKind, count: Int) {
+    /// A list of `kind` held `count` pages, read while signed in as of `epoch`.
+    func note(_ kind: LibraryKind, count: Int, epoch: Int) {
+        if epoch < self.epoch { return }
+        if epoch > self.epoch { reset(epoch: epoch) }
         if counts[kind] == count { return }
         counts[kind] = count
     }
 
-    func reset() {
+    /// The account changed: what was noted before belongs to the last one.
+    func reset(epoch: Int) {
+        if epoch < self.epoch { return }
+        self.epoch = epoch
         if counts.isEmpty { return }
         counts = [:]
+    }
+
+    /// The counts, if they were read in `epoch`.
+    func count(_ kind: LibraryKind, epoch: Int) -> Int? {
+        epoch == self.epoch ? counts[kind] : nil
     }
 }
 
@@ -108,9 +198,10 @@ private struct LibraryCountedTile: View {
     let item: LibraryTileItem
     let wide: Bool
     @ObservedObject private var counts = LibraryCounts.shared
+    @EnvironmentObject private var auth: AuthService
 
     private var subtitle: String? {
-        guard let kind = item.kind, let n = counts.counts[kind] else { return nil }
+        guard let kind = item.kind, let n = counts.count(kind, epoch: auth.epoch) else { return nil }
         switch kind {
         case .playlists: return n == 1 ? "1 playlist" : "\(n) playlists"
         case .albums: return n == 1 ? "1 album" : "\(n) albums"
@@ -148,6 +239,7 @@ struct LibraryTile: View {
     let subtitle: String?
     var wide = false
     @Environment(\.colorScheme) private var scheme
+    @EnvironmentObject private var nav: NavModel
 
     private var shape: RoundedRectangle {
         RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -170,10 +262,16 @@ struct LibraryTile: View {
     }
 
     var body: some View {
-        NavigationLink(value: item.route) { label }
+        // A Button pushing onto Library's path rather than a NavigationLink with a tap gesture
+        // beside it: the haptic and the push are one action, no gesture can swallow the tap.
+        Button(action: open) { label }
             .buttonStyle(PressableStyle(scale: 0.95))
-            .simultaneousGesture(TapGesture().onEnded { Haptics.selection() })
             .accessibilityLabel(accessibilityText)
+    }
+
+    private func open() {
+        Haptics.selection()
+        nav.push(item.route, on: .library)
     }
 
     private var label: some View {
@@ -249,7 +347,7 @@ struct LibraryAccountCard: View {
     let action: () -> Void
 
     var body: some View {
-        SettingsCard {
+        LibraryCard {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .center, spacing: 14) {
                     badge
@@ -299,7 +397,7 @@ struct LibrarySignOutButton: View {
         Button(role: .destructive, action: action) {
             Text("Sign out")
                 .font(.subheadline.weight(.semibold))
-                .foregroundColor(SettingsTint.destructive)
+                .foregroundColor(LibraryTint.destructive)
                 .padding(.horizontal, 22)
                 .frame(minHeight: 40)
                 .background(Capsule().fill(Color.primary.opacity(0.07)))
@@ -326,15 +424,15 @@ struct LibraryRecentCard: View {
     private var hiddenCount: Int { max(0, player.recent.count - Self.collapsedCount) }
 
     var body: some View {
-        SettingsCard {
+        LibraryCard {
             ForEach(Array(shown.enumerated()), id: \.offset) { i, track in
-                if i > 0 { SettingsDivider(inset: 74) }
+                if i > 0 { LibraryDivider(inset: 74) }
                 LibraryRecentRow(track: track,
                                  highlighted: player.current?.id == track.id,
                                  action: { play(track) })
             }
             if hiddenCount > 0 {
-                SettingsDivider(inset: 0)
+                LibraryDivider(inset: 0)
                 moreButton
             }
         }
@@ -359,7 +457,7 @@ struct LibraryRecentCard: View {
             .foregroundColor(.secondary)
             .frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(SettingsRowButtonStyle())
+        .buttonStyle(LibraryRowButtonStyle())
     }
 }
 
@@ -379,7 +477,7 @@ struct LibraryRecentRow: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(SettingsRowButtonStyle())
+            .buttonStyle(LibraryRowButtonStyle())
             .songMenu(track)
             SongMoreButton(track: track)
                 .padding(.trailing, 6)
@@ -390,7 +488,7 @@ struct LibraryRecentRow: View {
 /// Nothing played yet.
 struct LibraryRecentEmptyCard: View {
     var body: some View {
-        SettingsCard {
+        LibraryCard {
             HStack(spacing: 12) {
                 Image(systemName: "clock.arrow.circlepath")
                     .font(.system(size: 14, weight: .semibold))
