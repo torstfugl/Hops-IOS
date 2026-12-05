@@ -42,6 +42,7 @@ final class BackdropEngine {
     private var cur = 0
     private var blendStart = CACurrentMediaTime() - 10
     private var clock: Float = 0
+    private var pulseShown: Float = 0
     private var lastTick = CACurrentMediaTime()
     private static let side = 64
     /// The cross-fade from one cover to the next (the desktop's `crossfade_secs`).
@@ -373,7 +374,13 @@ final class BackdropEngine {
         // louder (its `beat_threshold` 0 and `reactive` 1, the defaults).
         var scale: Float = look.scale
         if pulse, animate {
-            scale += min(PulseMeter.shared.level(), 0.5) * look.pulse
+            // Smoothed over ~70 ms so a beat swells instead of jumping a whole frame.
+            let target: Float = min(PulseMeter.shared.level(), 0.5)
+            let a: Float = 1 - Float(exp(-min(dt, 0.2) / 0.07))
+            pulseShown += (target - pulseShown) * a
+            scale += pulseShown * look.pulse
+        } else {
+            pulseShown = 0
         }
         var p = Params(
             blend: eased, time: clock, intensity: look.intensity, scale: scale, saturation: look.saturation,
@@ -650,7 +657,7 @@ struct AmbientTint: View {
     var body: some View {
         Group {
             if coverBackground, scheme == .dark, BackdropEngine.shared.ready {
-                BackdropView(dim: dim, active: active, animate: animate, fps: lowPower ? 10 : 20, pulse: pulse, look: onTop ? .nowPlaying : .page)
+                BackdropView(dim: dim, active: active, animate: animate, fps: lowPower ? 10 : (pulse ? 30 : 20), pulse: pulse, look: onTop ? .nowPlaying : .page)
             } else {
                 LinearGradient(
                     colors: [theme.ambient.opacity(scheme == .dark ? 0.95 : 0.3), Color(.systemBackground)],
