@@ -6,6 +6,9 @@ import SwiftUI
 // MARK: Colours
 
 enum SettingsTint {
+    // No longer used by Settings' rows; kept for the Library sign-in card's gradient.
+    static let account = Color(red: 0.33, green: 0.47, blue: 0.86)
+    static let appearance = Color(red: 0.55, green: 0.40, blue: 0.85)
     static let warning = Color(red: 0.92, green: 0.60, blue: 0.22)
     static let destructive = Color(red: 0.88, green: 0.32, blue: 0.32)
 }

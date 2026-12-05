@@ -222,6 +222,7 @@ private struct SettingsAccountCard: View {
     @EnvironmentObject private var auth: AuthService
     @EnvironmentObject private var theme: Theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
     let signOut: () -> Void
 
     init(signOut: @escaping () -> Void) {
@@ -315,7 +316,11 @@ private struct SettingsAccountCard: View {
         if !auth.signedIn {
             signInButton(title: "Sign in")
         } else if auth.expired {
-            HStack(spacing: 10) {
+            // Side by side, or stacked at accessibility text sizes so neither label truncates.
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: 10))
+                : AnyLayout(HStackLayout(spacing: 10))
+            layout {
                 signInButton(title: "Sign in again")
                 signOutButton
             }
