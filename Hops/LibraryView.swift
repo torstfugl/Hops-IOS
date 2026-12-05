@@ -4,104 +4,113 @@ struct LibraryView: View {
     @EnvironmentObject var player: PlayerService
     @EnvironmentObject var auth: AuthService
     @Environment(\.toasts) private var toasts
+    /// Bumped by a tap on Library in the tab bar while this page is in front: back to the top.
+    @Environment(\.scrollToTopTick) private var scrollToTopTick
     @State private var confirmSignOut = false
     @State private var confirmClearRecent = false
     @AppStorage(DownloadsFeature.key) private var downloadsEnabled = true
 
+    private static let topID = "library-top"
+
     var body: some View {
         ZStack {
-            List {
-                if auth.expired {
-                    Section {
-                        Text("YouTube signed you out. Sign in again to see your library.").font(.subheadline)
-                        Button("Sign in again") { auth.showSignIn = true }
-                    }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    sections
                 }
-
-                if auth.signedIn {
-                    Section("Your music") {
-                        ForEach([LibraryKind.likedSongs, .savedSongs, .playlists, .albums, .artists, .history], id: \.self) { kind in
-                            NavigationLink(value: Route.library(kind)) { Label(kind.title, systemImage: kind.icon) }
-                        }
-                    }
-                } else {
-                    Section {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("Sign in to see your liked songs, playlists, albums and artists, and get your own mixes on Home.")
-                                .font(.subheadline).foregroundStyle(.secondary)
-                            Button { auth.showSignIn = true } label: {
-                                Label("Sign in with Google", systemImage: "person.crop.circle").frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(AccentButtonStyle())
-                        }
-                        .padding(.vertical, 6)
-                    }
-                }
-
-                if downloadsEnabled {
-                    Section("On this iPhone") {
-                        NavigationLink(value: Route.downloads) { DownloadsLinkLabel() }
-                    }
-                }
-
-                if player.recent.isEmpty {
-                    Section("Recently played") {
-                        Label("Songs you play show up here.", systemImage: "clock.arrow.circlepath")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                } else {
-                    Section {
-                        ForEach(player.recent) { track in
-                            recentRow(track)
-                        }
-                    } header: {
-                        HStack {
-                            Text("Recently played")
-                            Spacer()
-                            Button("Clear") { confirmClearRecent = true }.font(.caption)
-                        }
-                    }
-                }
-
-                if auth.signedIn {
-                    Section {
-                        Button("Sign out", role: .destructive) { confirmSignOut = true }
-                    }
+                .onChange(of: scrollToTopTick) { _ in
+                    withAnimation(.easeInOut(duration: 0.35)) { proxy.scrollTo(Self.topID, anchor: .top) }
                 }
             }
-            .scrollContentBackground(.hidden)
             .bottomBarInset()
             .background(AmbientTint(tab: .library))
             .navigationTitle("Library")
-            // On the list, not on the buttons: their rows are rebuilt as Recently played changes.
+            .onChange(of: auth.epoch) { LibraryCounts.shared.reset(epoch: $0) }
+            // On the scroll view, not on the buttons: the card's rows are rebuilt as Recently played changes.
             .confirmationDialog("Clear recently played?", isPresented: $confirmClearRecent, titleVisibility: .visible) {
                 Button("Clear recently played", role: .destructive) {
-                    player.clearRecent()
+                    withAnimation(.easeInOut(duration: 0.25)) { player.clearRecent() }
                     toasts?.show("Recently played cleared", icon: "trash")
                 }
             } message: {
                 Text("The songs under Recently played are removed from this iPhone.")
             }
         }
-        // One dialog per view: the sign-out one sits on the container around the list.
+        // One dialog per view: the sign-out one sits on the container around the scroll view.
         .confirmationDialog("Sign out of YouTube Music?", isPresented: $confirmSignOut, titleVisibility: .visible) {
             Button("Sign out", role: .destructive) { auth.signOut() }
         }
     }
 
-    /// A song plays when tapped; its "⋯" (a button of its own: both are borderless, so a
-    /// List row doesn't hand one's tap to the other) opens the song menu.
-    private func recentRow(_ track: Track) -> some View {
-        let highlighted: Bool = player.current?.id == track.id
-        return HStack(spacing: 4) {
-            Button { player.play(track, in: player.recent) } label: {
-                TrackRow(track: track, highlighted: highlighted).foregroundStyle(.primary)
+    private var sections: some View {
+        VStack(alignment: .leading, spacing: 28) {
+            Color.clear.frame(height: 1).id(Self.topID).accessibilityHidden(true)
+            accountSection
+            if !tiles.isEmpty {
+                LibraryTileGrid(items: tiles, baseDelay: 0.04)
+                    .padding(.horizontal, 16)
             }
-            .buttonStyle(.borderless)
-            SongMoreButton(track: track)
+            recentSection
+                .padding(.horizontal, 16)
+                .fadeIn(delay: 0.24)
+            if auth.signedIn {
+                LibrarySignOutButton { confirmSignOut = true }
+                    .padding(.top, 4)
+                    .fadeIn(delay: 0.3)
+            }
         }
-        .songRowActions(track)
+        .padding(.top, 2)
+        .padding(.bottom, 24)
+    }
+
+    /// The lists once signed in, then Downloads (when they are switched on).
+    private var tiles: [LibraryTileItem] {
+        var items: [LibraryTileItem] = auth.signedIn ? LibraryTileCatalog.signedIn : []
+        if downloadsEnabled { items.append(LibraryTileCatalog.downloads) }
+        return items
+    }
+
+    // MARK: Account
+
+    @ViewBuilder private var accountSection: some View {
+        if auth.expired {
+            LibraryAccountCard(icon: "exclamationmark.triangle.fill",
+                               from: LibraryTint.warning, to: LibraryTint.destructive,
+                               title: "Signed out",
+                               subtitle: "YouTube ended the session",
+                               buttonTitle: "Sign in again",
+                               action: { auth.showSignIn = true })
+                .padding(.horizontal, 16)
+                .fadeIn(delay: 0)
+        } else if !auth.signedIn {
+            LibraryAccountCard(icon: "person.crop.circle.fill",
+                               from: LibraryTint.account, to: LibraryTint.appearance,
+                               title: "Your library",
+                               subtitle: "Likes, playlists, albums and artists",
+                               buttonTitle: "Sign in with Google",
+                               action: { auth.showSignIn = true })
+                .padding(.horizontal, 16)
+                .fadeIn(delay: 0)
+        }
+    }
+
+    // MARK: Recently played
+
+    @ViewBuilder private var recentSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if player.recent.isEmpty {
+                SearchHomeHeader(title: "Recently played")
+                LibraryRecentEmptyCard()
+            } else {
+                SearchHomeHeader(title: "Recently played", actionTitle: "Clear", action: askClearRecent)
+                LibraryRecentCard()
+            }
+        }
+    }
+
+    private func askClearRecent() {
+        Haptics.selection()
+        confirmClearRecent = true
     }
 }
 
@@ -140,6 +149,7 @@ struct LibraryListView: View {
 struct LibraryCardsView: View {
     let kind: LibraryKind
     let loader: () async throws -> [Card]
+    @EnvironmentObject private var auth: AuthService
     @State private var cards: [Card]?
     @State private var error: String?
     /// A pull to refresh that failed: said in a banner, the list already shown stays.
@@ -182,20 +192,22 @@ struct LibraryCardsView: View {
 
     private var emptyHint: String {
         switch kind {
-        case .playlists: return "Playlists you make or save on YouTube Music show up here."
-        case .albums: return "Albums you add to your library on YouTube Music show up here."
-        case .artists: return "Artists you subscribe to on YouTube Music show up here."
-        case .likedSongs, .savedSongs, .history: return "Pull down to check again."
+        case .playlists: return "Made or saved on YouTube Music"
+        case .albums: return "Saved on YouTube Music"
+        case .artists: return "Subscribed on YouTube Music"
+        case .likedSongs, .savedSongs, .history: return "Pull down to refresh"
         }
     }
 
     /// Loads the list, or reloads it keeping the current one on screen until the new one arrives.
-    private func load() async {
+    @MainActor private func load() async {
         if cards == nil { error = nil }
+        let epoch: Int = auth.epoch
         do {
             let loaded = try await loader()
             cards = loaded
             error = nil
+            LibraryCounts.shared.note(kind, count: Self.pageCount(loaded), epoch: epoch)
         } catch {
             if isCancellation(error) { return }
             if cards == nil {
@@ -205,6 +217,15 @@ struct LibraryCardsView: View {
                 Haptics.failure()
             }
         }
+    }
+
+    /// The cards that open a page (the ones the list shows), for the tile on Library.
+    private static func pageCount(_ cards: [Card]) -> Int {
+        var n = 0
+        for card in cards {
+            if case .route = card.kind { n += 1 }
+        }
+        return n
     }
 
     /// Pull to refresh, in its own task so a redraw of the list can't cancel it halfway.
