@@ -27,11 +27,11 @@ struct PreparedLyricLine {
     let groups: [LyricWordGroup]
     /// Background vocals' words, drawn smaller under the line.
     let backing: [LyricWordGroup]
-    /// The line has no word timing: `groups` are its words without timing of their own,
-    /// each starting 50 ms after the one before (the desktop's line-synced cascade).
+    /// The line has no word timing: `groups` are its words, timed by an estimate of how
+    /// they are sung through the line (see `LyricWords.cascade`).
     let lineSynced: Bool
-    /// For a line-synced line: when its last word has finished lighting up (ms), after
-    /// which nothing in it moves.
+    /// For a line-synced line: when the last thing in it stops moving (ms), after which it
+    /// is drawn as it then is.
     let settleMs: Int
 
     /// A timed line with nothing to sing: an instrumental break.
@@ -51,8 +51,13 @@ struct PreparedLyricLine {
         } else {
             self.groups = cascade
             self.lineSynced = true
-            let last = cascade[cascade.count - 1].tokens.first?.start ?? line.start
-            self.settleMs = last + LyricWords.settleAfterMs
+            var settle = line.start
+            for g in cascade {
+                for t in g.tokens {
+                    settle = max(settle, t.start + LyricWords.motionMs(t))
+                }
+            }
+            self.settleMs = settle
         }
         self.backing = back
     }
@@ -111,26 +116,64 @@ enum LyricWords {
         return out
     }
 
-    /// Between one word of a line-synced line lighting and the next, ms.
-    static let cascadeStaggerMs = 50
-    /// How long a word without timing keeps moving after it lights (its glow, 1.2 s), ms.
-    static let settleAfterMs = 1250
+    /// A line-synced line's words are timed by an estimate: about this long per letter
+    /// and between words (ms), as a line is typically sung...
+    static let estimateLetterMs = 80
+    static let estimateGapMs = 60
+    /// ...but finished within this share of the time until the next line (the rest is the
+    /// breath before it).
+    static let estimateShare = 0.85
 
-    /// `line_synced_parts_with`: a line without word timing as words without timing of
-    /// their own, each `cascadeStaggerMs` after the one before.
+    /// A line without word timing (LRCLib and other line-synced sources) as words timed by
+    /// estimate, so it lights word by word and letter by letter as it is sung, as word-timed
+    /// lyrics do. (The desktop ripples such a line in at 50 ms a word, `line_synced_parts_with`,
+    /// but it rarely shows one: its Better Lyrics and Musixmatch sources time most songs by
+    /// word. Here most songs are line-synced, and the 50 ms ripple lit the whole line in a
+    /// flash.) A word's share follows its letters; the line is sung at about
+    /// `estimateLetterMs` a letter, never past `estimateShare` of the line's time.
     /// None (the line stays one wrapping `Text`) for a line the flow can't lay out by word:
     /// right-to-left text (the flow runs left to right) or a script written without spaces
     /// (Chinese, Japanese, Thai...: the whole line would be one unbreakable word).
     static func cascade(_ line: LyricLine) -> [LyricWordGroup] {
         guard flowsByWord(line.text) else { return [] }
+        var words = [String]()
+        for c in split(line.text) where !c.space { words.append(c.text) }
+        guard !words.isEmpty else { return [] }
+        var letters = 0
+        for w in words { letters += max(1, w.count) }
+        let natural = letters * estimateLetterMs + (words.count - 1) * estimateGapMs
+        var span = natural
+        if line.dur > 0 {
+            let room = Int(Double(line.dur) * estimateShare)
+            span = min(natural, max(0, room))
+        }
+        let gapUnits = Double(estimateGapMs) / Double(estimateLetterMs)
+        let units = Double(letters) + gapUnits * Double(words.count - 1)
+        let msPerUnit = units > 0 ? Double(span) / units : 0
         var out = [LyricWordGroup]()
-        var word = 0
-        for c in split(line.text) where !c.space {
-            let token = LyricToken(text: c.text, start: line.start + word * cascadeStaggerMs, dur: 0)
+        out.reserveCapacity(words.count)
+        var cursor = 0.0
+        for w in words {
+            let n = Double(max(1, w.count))
+            let from = line.start + Int((cursor * msPerUnit).rounded())
+            let to = line.start + Int(((cursor + n) * msPerUnit).rounded())
+            let token = LyricToken(text: w, start: from, dur: max(0, to - from))
             out.append(LyricWordGroup(tokens: [token]))
-            word += 1
+            cursor += n + gapUnits
         }
         return out
+    }
+
+    /// How long after a token starts something in it still moves (ms): its sweep, glow,
+    /// letters and the word's pop.
+    static func motionMs(_ t: LyricToken) -> Int {
+        let d = Double(max(0, t.dur)) / 1000
+        var secs = max(d * 1.6, max(d * 1.2, 1.2))
+        secs = max(secs, LyricWobble.secs)
+        for beat in LetterWave.plan(count: t.text.count, dur: d) {
+            secs = max(secs, beat.delay + beat.dur)
+        }
+        return Int((secs * 1000).rounded(.up)) + 50
     }
 
     private static func flowsByWord(_ text: String) -> Bool {
@@ -183,6 +226,9 @@ struct LyricSweep: Equatable {
     var glow: Double
     /// How far the lit copy has faded in: a word without timing of its own fades in whole.
     var fade: Double = 1
+
+    /// The glow's white (the desktop's 0.5, a touch stronger on a phone's small type).
+    static let glowOpacity = 0.6
 
     static let unlit = LyricSweep(from: -0.2, to: -0.1, glow: 0)
     static let lit = LyricSweep(from: 1.4, to: 1.5, glow: 0)
@@ -248,7 +294,7 @@ struct KaraokeToken: View {
         if litStrength > 0.001 && !sweep.isUnlit {
             if sweep.glow > 0.3 {
                 litText
-                    .shadow(color: .white.opacity(0.5), radius: CGFloat(sweep.glow))
+                    .shadow(color: .white.opacity(LyricSweep.glowOpacity), radius: CGFloat(sweep.glow))
                     .opacity(litStrength)
             } else {
                 litText
